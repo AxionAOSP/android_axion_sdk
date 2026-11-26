@@ -28,7 +28,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -36,6 +35,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -138,72 +142,143 @@ internal fun AxMediaExpandedPopup(
             } else {
                 MaterialTheme.colorScheme.surfaceContainer.copy(alpha = if (canBlurUi) 0.6f else 1f)
             }
-        Box(
+        BoxWithConstraints(
             modifier =
-                Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { requestDismiss() } },
+                Modifier.fillMaxSize()
+                    .pointerInput(Unit) { detectTapGestures { requestDismiss() } }
+                    .systemBarsPadding(),
             contentAlignment = Alignment.Center
         ) {
-            Column(
-                modifier =
-                    Modifier.padding(horizontal = 20.dp)
-                        .fillMaxWidth()
-                        .graphicsLayer {
-                            val p = progress.value
-                            val scale = (0.8f + 0.2f * p).coerceAtLeast(0f)
-                            scaleX = scale
-                            scaleY = scale
-                            alpha = p.coerceIn(0f, 1f)
-                        }
-                        .clip(RoundedCornerShape(32.dp))
-                        .background(cardColor)
-                        .pointerInput(Unit) { detectTapGestures { } }
-                        .padding(24.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Text(
-                    text = "Media player",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = colors.foreground
-                )
+            val isLandscape = maxWidth > maxHeight
+            val popupAnimModifier =
+                Modifier.graphicsLayer {
+                    val p = progress.value
+                    val scale = (0.8f + 0.2f * p).coerceAtLeast(0f)
+                    scaleX = scale
+                    scaleY = scale
+                    alpha = p.coerceIn(0f, 1f)
+                }
 
-                BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            if (isLandscape) {
+                val coverSize = minOf(maxHeight - 80.dp, maxWidth * 0.35f).coerceIn(112.dp, 220.dp)
+                Row(
+                    modifier =
+                        Modifier.padding(horizontal = 24.dp, vertical = 16.dp)
+                            .widthIn(max = 640.dp)
+                            .heightIn(max = (maxHeight - 32.dp).coerceAtLeast(160.dp))
+                            .fillMaxWidth()
+                            .then(popupAnimModifier)
+                            .clip(RoundedCornerShape(28.dp))
+                            .background(cardColor)
+                            .pointerInput(Unit) { detectTapGestures { } }
+                            .padding(20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(20.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     AxMediaAlbumCover(
                         artwork = session?.background,
                         songKey = songKey,
                         session = session,
-                        size = maxWidth,
-                        cornerRadius = 24.dp
+                        size = coverSize,
+                        cornerRadius = 20.dp
                     )
+
+                    Column(
+                        modifier =
+                            Modifier.weight(1f)
+                                .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        AxMediaTrackInfo(
+                            session = session,
+                            colors = colors,
+                            titleStyle = MaterialTheme.typography.titleMedium,
+                            subtitleStyle = MaterialTheme.typography.bodySmall
+                        )
+
+                        MediaSeekBar(
+                            session = session,
+                            viewModel = viewModel,
+                            colors = colors,
+                            dense = true,
+                            interactive = true
+                        )
+
+                        MediaControls(
+                            session = session,
+                            viewModel = viewModel,
+                            colors = colors,
+                            interactive = true,
+                            actionSize = 44.dp,
+                            maxActions = 3,
+                            spreadCoreActions = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        PopupVolumeRow(colors = colors)
+                    }
                 }
+            } else {
+                val maxCoverHeight = (maxHeight * 0.4f).coerceAtLeast(120.dp)
+                Column(
+                    modifier =
+                        Modifier.padding(horizontal = 20.dp, vertical = 16.dp)
+                            .widthIn(max = 420.dp)
+                            .heightIn(max = (maxHeight - 32.dp).coerceAtLeast(240.dp))
+                            .fillMaxWidth()
+                            .then(popupAnimModifier)
+                            .clip(RoundedCornerShape(32.dp))
+                            .background(cardColor)
+                            .pointerInput(Unit) { detectTapGestures { } }
+                            .verticalScroll(rememberScrollState())
+                            .padding(24.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = "Media player",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.foreground
+                    )
 
-                AxMediaTrackInfo(
-                    session = session,
-                    colors = colors,
-                    titleStyle = MaterialTheme.typography.titleLarge,
-                    subtitleStyle = MaterialTheme.typography.bodyMedium
-                )
+                    BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        AxMediaAlbumCover(
+                            artwork = session?.background,
+                            songKey = songKey,
+                            session = session,
+                            size = minOf(maxWidth, maxCoverHeight),
+                            cornerRadius = 24.dp
+                        )
+                    }
 
-                MediaSeekBar(
-                    session = session,
-                    viewModel = viewModel,
-                    colors = colors,
-                    dense = false,
-                    interactive = true
-                )
+                    AxMediaTrackInfo(
+                        session = session,
+                        colors = colors,
+                        titleStyle = MaterialTheme.typography.titleLarge,
+                        subtitleStyle = MaterialTheme.typography.bodyMedium
+                    )
 
-                MediaControls(
-                    session = session,
-                    viewModel = viewModel,
-                    colors = colors,
-                    interactive = true,
-                    actionSize = 56.dp,
-                    maxActions = 3,
-                    spreadCoreActions = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                    MediaSeekBar(
+                        session = session,
+                        viewModel = viewModel,
+                        colors = colors,
+                        dense = false,
+                        interactive = true
+                    )
 
-                Spacer(Modifier.height(4.dp))
-                PopupVolumeRow(colors = colors)
+                    MediaControls(
+                        session = session,
+                        viewModel = viewModel,
+                        colors = colors,
+                        interactive = true,
+                        actionSize = 56.dp,
+                        maxActions = 3,
+                        spreadCoreActions = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Spacer(Modifier.height(4.dp))
+                    PopupVolumeRow(colors = colors)
+                }
             }
         }
     }
