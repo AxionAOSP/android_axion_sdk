@@ -125,6 +125,9 @@ public class AxDualAppsWmHelper {
         if (TextUtils.isEmpty(request.callingPackage)) {
             return;
         }
+        if (Intent.ACTION_CHOOSER.equals(request.intent.getAction())) {
+            return;
+        }
         if (config.isSkipChooserCustomAction(request.intent.getAction())) {
             return;
         }
@@ -132,28 +135,40 @@ public class AxDualAppsWmHelper {
             request.intent.removeExtra(EXTRA_FROM_CHOOSER);
             fromChooser = true;
         }
+        if (!fromChooser && request.resultTo != null) {
+            ActivityRecord sourceRecord = ActivityRecord.isInAnyTask(request.resultTo);
+            if (sourceRecord != null
+                    && (sourceRecord.isResolverOrDelegateActivity()
+                            || sourceRecord.isResolverOrChildActivity())) {
+                fromChooser = true;
+            }
+        }
 
         ActivityInfo targetInfo = request.activityInfo;
-        if (!config.isAppOpAllowed(targetInfo.packageName, targetInfo.applicationInfo.uid)) {
-            return;
-        }
-
-        if (fromChooser) {
-            setSavedChooserActivityUserId(targetInfo.packageName, request.callingPackage, callingUserId);
-            return;
-        }
-
         ApplicationInfo appInfo = targetInfo.applicationInfo;
-        int targetUserId = appInfo != null ? UserHandle.getUserId(appInfo.uid) : 0;
+        if (appInfo == null || !config.isAppOpAllowed(targetInfo.packageName, appInfo.uid)) {
+            return;
+        }
+
+        int targetUserId = UserHandle.getUserId(appInfo.uid);
+        if (fromChooser) {
+            setSavedChooserActivityUserId(targetInfo.packageName, request.callingPackage, targetUserId);
+            return;
+        }
+
         int savedUserId = getSavedChooserActivityUserId(targetInfo.packageName, request.callingPackage);
         if (savedUserId != -10000) {
             if (savedUserId != targetUserId) {
-                request.activityInfo = supervisor.resolveActivity(
-                        request.intent,
-                        supervisor.resolveIntent(request.intent, null, savedUserId, 0, request.callingUid, request.realCallingPid),
-                        request.startFlags,
-                        (ProfilerInfo) null
-                );
+                ResolveInfo savedResolveInfo = supervisor.resolveIntent(
+                        request.intent, null, savedUserId, 0, request.callingUid, request.realCallingPid);
+                ActivityInfo savedActivityInfo = savedResolveInfo != null
+                        ? supervisor.resolveActivity(
+                                request.intent, savedResolveInfo, request.startFlags, (ProfilerInfo) null)
+                        : null;
+                if (savedActivityInfo != null) {
+                    request.resolveInfo = savedResolveInfo;
+                    request.activityInfo = savedActivityInfo;
+                }
             }
             return;
         }
@@ -167,13 +182,17 @@ public class AxDualAppsWmHelper {
         if (ami != null) {
             ami.addCreatorToken(chooserIntent, request.callingPackage);
         }
-        request.intent = chooserIntent;
-        request.activityInfo = supervisor.resolveActivity(
-                chooserIntent,
-                supervisor.resolveIntent(chooserIntent, null, request.userId, 0, request.callingUid, request.realCallingPid),
-                request.startFlags,
-                (ProfilerInfo) null
-        );
+        ResolveInfo chooserResolveInfo = supervisor.resolveIntent(
+                chooserIntent, null, request.userId, 0, request.callingUid, request.realCallingPid);
+        ActivityInfo chooserActivityInfo = chooserResolveInfo != null
+                ? supervisor.resolveActivity(
+                        chooserIntent, chooserResolveInfo, request.startFlags, (ProfilerInfo) null)
+                : null;
+        if (chooserActivityInfo != null) {
+            request.intent = chooserIntent;
+            request.resolveInfo = chooserResolveInfo;
+            request.activityInfo = chooserActivityInfo;
+        }
     }
 
     public static ResolveInfo resolveIntentFallback(ActivityTaskSupervisor supervisor, Intent intent, String resolvedType, int callingUid, int realCallingPid) {
