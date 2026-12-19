@@ -25,6 +25,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.Process;
 import android.os.RemoteException;
 import android.util.Log;
 
@@ -51,9 +52,12 @@ public final class AxPlatformClient {
     public static final String KEY_DOZE = "doze";
     public static final String KEY_KEYGUARD = "keyguard";
     public static final String KEY_NOW_PLAYING = "now_playing";
+    public static final String KEY_SUPPORTED_FEATURES = "supported_features";
 
     public static final String ACTION_WIFI_CONNECT = "wifi_connect";
     public static final String ACTION_BT_CONNECT = "bt_connect";
+    public static final String ACTION_CUSTOM_TILES_LISTEN = "custom_tiles_listen";
+    public static final String ACTION_CUSTOM_TILES_DISCOVER = "custom_tiles_discover";
 
     private static volatile AxPlatformClient sInstance;
 
@@ -62,7 +66,11 @@ public final class AxPlatformClient {
     private final ConcurrentHashMap<StateCallback, IAxPlatformCallback> mCallbacks =
             new ConcurrentHashMap<>();
 
+    private final String mClientToken =
+            Process.myPid() + ":" + Integer.toHexString(System.identityHashCode(this));
+
     private volatile IAxPlatformService mService;
+    private volatile String mListeningCustomSpecs = "";
     private Context mContext;
     private boolean mBound;
 
@@ -147,6 +155,20 @@ public final class AxPlatformClient {
         call("performAction:" + action, service -> service.performAction(action, param));
     }
 
+    public void setCustomTilesListening(@NonNull String specsCsv) {
+        String normalized = specsCsv.trim();
+        if (Objects.equals(mListeningCustomSpecs, normalized)) {
+            return;
+        }
+        mListeningCustomSpecs = normalized;
+        String payload = mClientToken + "|" + (normalized.isEmpty() ? "none" : normalized);
+        performAction(ACTION_CUSTOM_TILES_LISTEN, payload);
+    }
+
+    public void discoverCustomTiles() {
+        performAction(ACTION_CUSTOM_TILES_DISCOVER, "scan");
+    }
+
     @NonNull
     public AxFeatureState getState(@NonNull String key) {
         return AxFeatureState.fromBundle(getStateBundle(key));
@@ -221,6 +243,10 @@ public final class AxPlatformClient {
     private void reregisterCallbacks() {
         for (IAxPlatformCallback callback : mCallbacks.values()) {
             call("reregisterCallback", service -> service.registerCallback(callback));
+        }
+        String activeSpecs = mListeningCustomSpecs;
+        if (!activeSpecs.isEmpty()) {
+            performAction(ACTION_CUSTOM_TILES_LISTEN, mClientToken + "|" + activeSpecs);
         }
     }
 

@@ -18,6 +18,7 @@ package com.android.axion.platform;
 
 import android.annotation.NonNull;
 import android.annotation.Nullable;
+import android.content.ComponentName;
 import android.service.quicksettings.TileService;
 
 import java.util.ArrayList;
@@ -78,6 +79,9 @@ public final class AxPlatformFeature {
     public static final String FIVE_G = "five_g";
     public static final String ROUTINES = "routines";
     public static final String DNS = "dns";
+
+    public static final String CUSTOM_PREFIX = "custom(";
+    public static final String CATEGORY_CUSTOM = "custom";
 
     public static final String CATEGORY_CONNECTIVITY = TileService.CATEGORY_CONNECTIVITY;
     public static final String CATEGORY_UTILITIES = TileService.CATEGORY_UTILITIES;
@@ -176,20 +180,52 @@ public final class AxPlatformFeature {
 
     private AxPlatformFeature() {}
 
+    public static boolean isCustomFeature(@Nullable String spec) {
+        if (spec == null) return false;
+        String trimmed = spec.trim();
+        return trimmed.startsWith(CUSTOM_PREFIX)
+                && trimmed.endsWith(")")
+                && trimmed.length() > CUSTOM_PREFIX.length() + 1;
+    }
+
+    @NonNull
+    public static String customFeature(@NonNull ComponentName component) {
+        return CUSTOM_PREFIX + component.flattenToShortString() + ")";
+    }
+
+    @Nullable
+    public static ComponentName parseCustomComponent(@Nullable String spec) {
+        if (!isCustomFeature(spec)) return null;
+        String trimmed = spec.trim();
+        String raw = trimmed.substring(CUSTOM_PREFIX.length(), trimmed.length() - 1).trim();
+        if (raw.isEmpty()) return null;
+        return ComponentName.unflattenFromString(raw);
+    }
+
     @Nullable
     public static String resolve(@NonNull String spec) {
+        ComponentName custom = parseCustomComponent(spec);
+        if (custom != null) {
+            return customFeature(custom);
+        }
         Entry entry = SPEC_TO_ENTRY.get(normalize(spec));
         return entry != null ? entry.feature : null;
     }
 
     @Nullable
     public static String getCategory(@NonNull String feature) {
+        if (isCustomFeature(feature)) {
+            return CATEGORY_CUSTOM;
+        }
         Entry entry = FEATURE_TO_ENTRY.get(feature);
         return entry != null ? entry.category : null;
     }
 
     @Nullable
     public static String getPrimaryTileSpec(@NonNull String feature) {
+        if (isCustomFeature(feature)) {
+            return feature;
+        }
         Entry entry = FEATURE_TO_ENTRY.get(feature);
         return entry != null ? entry.tileSpecs[0] : null;
     }

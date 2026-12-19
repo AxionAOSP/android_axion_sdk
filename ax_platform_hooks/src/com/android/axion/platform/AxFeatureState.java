@@ -18,6 +18,7 @@ package com.android.axion.platform;
 
 import android.annotation.NonNull;
 import android.annotation.Nullable;
+import android.graphics.drawable.Icon;
 import android.os.Bundle;
 
 public final class AxFeatureState {
@@ -34,6 +35,10 @@ public final class AxFeatureState {
     public static final String KEY_SECONDARY_LABEL = "secondaryLabel";
     public static final String KEY_RINGER_MODE = "ringerMode";
     public static final String KEY_HAS_VIBRATOR = "hasVibrator";
+    public static final String KEY_ICON = "icon";
+    public static final String KEY_ICON_RES = "iconRes";
+    public static final String KEY_PACKAGE = "package";
+    public static final String KEY_LAUNCHED_ACTIVITY = "launchedActivity";
 
     public static final int TILE_STATE_UNAVAILABLE = 0;
     public static final int TILE_STATE_INACTIVE = 1;
@@ -129,6 +134,24 @@ public final class AxFeatureState {
 
     public boolean hasVibrator() {
         return mBundle.getBoolean(KEY_HAS_VIBRATOR, true);
+    }
+
+    @Nullable
+    public Icon getIcon() {
+        return mBundle.getParcelable(KEY_ICON, Icon.class);
+    }
+
+    public int getIconRes() {
+        return mBundle.getInt(KEY_ICON_RES, 0);
+    }
+
+    @Nullable
+    public String getPackageName() {
+        return mBundle.getString(KEY_PACKAGE);
+    }
+
+    public boolean launchedActivity() {
+        return mBundle.getBoolean(KEY_LAUNCHED_ACTIVITY, false);
     }
 
     public boolean containsKey(@NonNull String key) {
@@ -257,6 +280,42 @@ public final class AxFeatureState {
         @NonNull
         public Builder setHasVibrator(boolean hasVibrator) {
             mBundle.putBoolean(KEY_HAS_VIBRATOR, hasVibrator);
+            return this;
+        }
+
+        @NonNull
+        public Builder setIcon(@Nullable Icon icon) {
+            if (icon == null) {
+                mBundle.remove(KEY_ICON);
+            } else {
+                mBundle.putParcelable(KEY_ICON, icon);
+            }
+            return this;
+        }
+
+        @NonNull
+        public Builder setIconRes(int iconRes) {
+            if (iconRes == 0) {
+                mBundle.remove(KEY_ICON_RES);
+            } else {
+                mBundle.putInt(KEY_ICON_RES, iconRes);
+            }
+            return this;
+        }
+
+        @NonNull
+        public Builder setPackageName(@Nullable String pkg) {
+            if (pkg == null) {
+                mBundle.remove(KEY_PACKAGE);
+            } else {
+                mBundle.putString(KEY_PACKAGE, pkg);
+            }
+            return this;
+        }
+
+        @NonNull
+        public Builder setLaunchedActivity(boolean launched) {
+            mBundle.putBoolean(KEY_LAUNCHED_ACTIVITY, launched);
             return this;
         }
 
