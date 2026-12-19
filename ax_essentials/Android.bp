@@ -1,0 +1,73 @@
+package {
+    default_visibility: ["//visibility:public"],
+}
+
+android_library {
+    name: "ax_essentials_common",
+    manifest: "common/AndroidManifest.xml",
+    srcs: [
+        "common/src/**/*.kt",
+    ],
+    static_libs: [
+        "kotlin-stdlib",
+    ],
+    libs: [
+        "framework",
+    ],
+    kotlincflags: [
+        "-Xjvm-default=all",
+    ],
+}
+
+android_library {
+    name: "ax_essentials_ui",
+    manifest: "ui/AndroidManifest.xml",
+    srcs: [
+        "ui/src/**/*.kt",
+    ],
+    resource_dirs: [
+        "ui/res",
+    ],
+    static_libs: [
+        "ax_essentials_common",
+        "ax_compose",
+        "androidx.activity_activity-compose",
+        "androidx.core_core-ktx",
+        "androidx.compose.animation_animation",
+        "androidx.compose.animation_animation-core",
+        "androidx.compose.foundation_foundation",
+        "androidx.compose.material3_material3",
+        "androidx.compose.material_material-icons-core",
+        "androidx.compose.material_material-icons-extended",
+        "androidx.compose.runtime_runtime",
+        "androidx.compose.ui_ui",
+        "kotlin-stdlib",
+        "kotlinx-coroutines-android",
+        "kotlinx-coroutines-core",
+    ],
+    libs: [
+        "framework",
+    ],
+    kotlincflags: [
+        "-Xjvm-default=all",
+        "-opt-in=kotlin.RequiresOptIn",
+        "-P plugin:androidx.compose.compiler.plugins.kotlin:sourceInformation=true",
+    ],
+    use_resource_processor: true,
+}
+
+filegroup {
+    name: "ax_essentials_systemui_sources",
+    srcs: [
+        "systemui/src/**/*.kt",
+    ],
+    visibility: ["//frameworks/base/packages/SystemUI:__subpackages__"],
+}
+
+android_library {
+    name: "ax_essentials_systemui_res",
+    manifest: "systemui/AndroidManifest.xml",
+    resource_dirs: [
+        "systemui/res",
+    ],
+}
