@@ -26,6 +26,7 @@ import com.android.systemui.statusbar.notification.collection.NotifPipeline
 import com.android.systemui.statusbar.notification.collection.NotificationEntry
 import com.android.systemui.statusbar.notification.collection.PipelineEntry
 import com.android.systemui.statusbar.notification.collection.coordinator.Coordinator
+import com.android.systemui.statusbar.notification.collection.listbuilder.pluggable.NotifPromoter
 import com.android.systemui.statusbar.notification.collection.listbuilder.pluggable.NotifSectioner
 import com.android.systemui.statusbar.notification.collection.notifcollection.NotifCollectionListener
 import com.android.systemui.statusbar.notification.headsup.HeadsUpManager
@@ -55,14 +56,23 @@ constructor(
             }
         }
 
+    private val promoter: NotifPromoter =
+        object : NotifPromoter("EssentialPromoter") {
+            override fun shouldPromoteToTopLevel(entry: NotificationEntry): Boolean {
+                if (!essentialProvider.isEssentialNotification(entry)) return false
+                return !essentialProvider.isEssentialPackage(entry.sbn.packageName)
+            }
+        }
+
     override fun attach(pipeline: NotifPipeline) {
         if (!NotificationBundleUi.isEnabled || attached) return
         attached = true
         val mainHandler = Handler(Looper.getMainLooper())
+        pipeline.addPromoter(promoter)
         essentialProvider.addOnEssentialChangedListener(
             object : EssentialNotificationManager.OnEssentialPackagesChangedListener {
                 override fun onEssentialPackagesChanged() {
-                    sectioner.invalidateList("essential packages changed")
+                    promoter.invalidateList("essential notification rules changed")
                 }
             }
         )
@@ -71,7 +81,7 @@ constructor(
                 override fun onHeadsUpStateChanged(entry: NotificationEntry, isHeadsUp: Boolean) {
                     if (!isHeadsUp && essentialProvider.isEssentialNotification(entry)) {
                         mainHandler.post {
-                            sectioner.invalidateList("essential headsUp ended: ${entry.key}")
+                            promoter.invalidateList("essential headsUp ended: ${entry.key}")
                         }
                     }
                 }
@@ -79,6 +89,10 @@ constructor(
         )
         pipeline.addCollectionListener(
             object : NotifCollectionListener {
+                override fun onEntryUpdated(entry: NotificationEntry) {
+                    essentialProvider.invalidateEntryCache(entry)
+                }
+
                 override fun onEntryRemoved(entry: NotificationEntry, reason: Int) {
                     essentialProvider.removeEssentialNotification(entry)
                 }
@@ -106,15 +120,29 @@ constructor(
         return headsUpManager.isHeadsUpEntry(entry.key)
     }
 
+    private fun isEssentialBundleTransition(entry: ListEntry): Boolean {
+        val prevParent = entry.previousAttachState.parent
+        if (prevParent is BundleEntry && BundleSpec.ESSENTIAL_KEY == prevParent.key) {
+            return true
+        }
+        val curParent = entry.parent
+        return curParent is BundleEntry && BundleSpec.ESSENTIAL_KEY == curParent.key
+    }
+
     fun isStabilityBypassAllowed(entry: NotificationEntry): Boolean {
-        return essentialProvider.isEssentialNotification(entry)
+        return isEssentialBundleTransition(entry) ||
+            essentialProvider.isEssentialNotification(entry)
     }
 
     fun isStabilityBypassAllowed(entry: GroupEntry): Boolean {
-        return essentialProvider.isNotificationEntryWithAtLeastOneEssentialChild(entry)
+        return isEssentialBundleTransition(entry) ||
+            essentialProvider.isNotificationEntryWithAtLeastOneEssentialChild(entry)
     }
 
-    fun getSnoozePackageName(entry: NotificationEntry): String = entry.sbn.packageName
+    fun getSnoozePackageName(entry: NotificationEntry): String {
+        val pkg = entry.sbn.packageName
+        return if (essentialProvider.isEssentialNotification(entry)) "$pkg#essential" else pkg
+    }
 
     fun shouldKeepHeadsUpPinned(entry: NotificationEntry?, reorderingAllowed: Boolean): Boolean {
         if (entry == null || reorderingAllowed) return false

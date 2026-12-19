@@ -22,24 +22,15 @@ import com.android.systemui.statusbar.notification.collection.NotificationEntry
 import javax.inject.Inject
 
 @SysUISingleton
-class EssentialProvider @Inject constructor(
+class EssentialProvider
+@Inject
+constructor(
     private val essentialNotificationManager: EssentialNotificationManager,
 ) {
-    fun addOnEssentialChangedListener(
-        listener: EssentialNotificationManager.OnEssentialPackagesChangedListener,
-    ) {
-        essentialNotificationManager.addOnEssentialPackagesChangedListener(listener)
-    }
-
-    fun removeEssentialNotification(entry: NotificationEntry) {
-        essentialNotificationManager.removeEssentialNotificationByKey(
-            EssentialNotification.getKeyFromSbn(entry.sbn)
-        )
-    }
-
     fun isNotificationEntryWithAtLeastOneEssentialChild(entry: ListEntry?): Boolean {
         if (entry == null) return false
         val representativeEntry = entry.representativeEntry ?: return false
+
         if (entry is GroupEntry) {
             for (child in entry.children) {
                 if (isEssentialNotification(child)) return true
@@ -49,9 +40,56 @@ class EssentialProvider @Inject constructor(
     }
 
     fun isEssentialNotification(entry: NotificationEntry?): Boolean {
-        if (entry?.sbn == null) return false
-        val essentialNotification = EssentialNotification(entry.sbn, entry.channel, true)
+        val sbn = entry?.sbn ?: return false
+        val ranking = entry.ranking
+        val key = EssentialNotification.getKeyFromSbn(sbn)
+        essentialNotificationManager.getCachedEvaluation(key, sbn, ranking)?.let { return it }
+
+        val essentialNotification = EssentialNotification(sbn, ranking, true)
         essentialNotificationManager.inheritEssentialNotificationIfNeeded(essentialNotification)
-        return essentialNotificationManager.shouldAddEssentialNotification(essentialNotification)
+        val isEssential =
+            essentialNotificationManager.shouldAddEssentialNotification(essentialNotification)
+        if (essentialNotificationManager.isNeedInheritEssentialNotification(
+                essentialNotification
+            )
+        ) {
+            if (isEssential && !essentialNotification.isInheritEssential) {
+                essentialNotificationManager.addEssentialNotificationKey(essentialNotification)
+            } else if (!isEssential && essentialNotification.hasExplicitSenderMetadata()) {
+                essentialNotificationManager.removeEssentialNotificationKey(essentialNotification)
+            }
+        }
+        essentialNotificationManager.putCachedEvaluation(key, sbn, ranking, isEssential)
+        return isEssential
+    }
+
+    fun invalidateEntryCache(entry: NotificationEntry?) {
+        val key = EssentialNotification.getKeyFromSbn(entry?.sbn)
+        if (key.isNotEmpty()) {
+            essentialNotificationManager.invalidateCachedEvaluation(key)
+        }
+    }
+
+    fun isEssentialPackage(packageName: String?): Boolean {
+        return essentialNotificationManager.isEssentialPackage(packageName)
+    }
+
+    fun addOnEssentialChangedListener(
+        listener: EssentialNotificationManager.OnEssentialPackagesChangedListener
+    ) {
+        essentialNotificationManager.addOnEssentialPackagesChangedListener(listener)
+    }
+
+    fun removeOnEssentialChangedListener(
+        listener: EssentialNotificationManager.OnEssentialPackagesChangedListener
+    ) {
+        essentialNotificationManager.removeOnEssentialPackagesChangedListener(listener)
+    }
+
+    fun removeEssentialNotification(entry: NotificationEntry?) {
+        val key = EssentialNotification.getKeyFromSbn(entry?.sbn)
+        if (key.isNotEmpty()) {
+            essentialNotificationManager.removeEssentialNotificationByKey(key)
+        }
     }
 }

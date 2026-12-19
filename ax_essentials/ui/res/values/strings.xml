@@ -21,4 +21,19 @@
     <string name="selected_apps_description">Filter what\'s important. These apps stay grouped at the top.</string>
     <string name="no_apps_selected">No apps selected</string>
     <string name="add_apps">Add apps</string>
+
+    <string name="essential_contacts">Essential Contacts</string>
+    <string name="essential_contacts_description">Always prioritize notifications from selected people across messaging and calling apps.</string>
+    <string name="no_contacts_selected">No contacts selected</string>
+    <string name="add_contacts">Add contacts</string>
+    <string name="select_essential_contacts">Select Essential Contacts</string>
+    <string name="search_contacts">Search contacts...</string>
+    <string name="loading_contacts">Loading contacts...</string>
+    <string name="no_contacts_found">No contacts found</string>
+    <string name="contacts_permission_required">Contacts permission is required to pick essential contacts.</string>
+    <string name="grant_permission">Grant permission</string>
+    <string name="essential_contacts_include_groups">Include group chats</string>
+    <string name="essential_contacts_include_groups_summary">Also prioritize group messages sent by essential contacts</string>
+    <string name="essential_selected_count">%1$d selected</string>
+    <string name="essential_save">Save</string>
 </resources>
