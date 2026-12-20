@@ -239,7 +239,9 @@ object ClockSettingsRepository {
                     _topPaddingDp.value = readTopPaddingDp(cr)
                 }
                 lockscreenWidgetsEnabledUri, lockscreenWidgetsConfigUri -> {
-                    _lockscreenWidgetLayoutState.value = readLockscreenWidgetLayoutState(cr)
+                    val newState = readLockscreenWidgetLayoutState(cr)
+                    if (newState == _lockscreenWidgetLayoutState.value) return
+                    _lockscreenWidgetLayoutState.value = newState
                 }
                 datePositionUri -> {
                     _isDateBelow.value = readDateBelow(cr)
@@ -277,13 +279,12 @@ object ClockSettingsRepository {
     @JvmStatic
     fun init(context: Context) {
         val stableContext = context.applicationContext ?: context
-        displayContext = DisplayUtils.createStableDisplayContext(context)
-        contentResolver = stableContext.contentResolver
-
         if (registered) {
-            updatePositionLayout(context)
+            updatePositionLayout(stableContext)
             return
         }
+        displayContext = DisplayUtils.createStableDisplayContext(stableContext)
+        contentResolver = stableContext.contentResolver
         registered = true
 
         val cr = stableContext.contentResolver
