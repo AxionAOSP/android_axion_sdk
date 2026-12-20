@@ -47,6 +47,11 @@ object AxIconEngine {
     }
 
     @JvmStatic
+    fun getThemedIconItem(context: Context, componentName: ComponentName): ThemedIconItem? {
+        return ThemedIconPackLoader.getExternalThemedIconItem(context, componentName)
+    }
+
+    @JvmStatic
     fun getThemedIconItem(context: Context, packageName: String): ThemedIconItem? {
         return ThemedIconPackLoader.getExternalThemedIconItem(context, packageName)
     }
@@ -55,11 +60,22 @@ object AxIconEngine {
     fun getSystemState(context: Context, iconStateUniqueId: String): String {
         val overrides = Settings.Secure.getString(context.contentResolver, "launcher_icon_overrides") ?: "{}"
         val shape = Settings.Secure.getString(context.contentResolver, "icon_shape_model") ?: ""
+        val iconPack = IconPackPreferenceStore.getIconPackPackage(context)
+        val themedPack = IconPackPreferenceStore.getThemedIconPackPackage(context)
         return "," + iconStateUniqueId +
-                "," + IconPackPreferenceStore.getIconPackPackage(context) +
-                "," + IconPackPreferenceStore.getThemedIconPackPackage(context) +
+                "," + iconPack + ":" + getPackageVersion(context, iconPack) +
+                "," + themedPack + ":" + getPackageVersion(context, themedPack) +
                 "," + overrides.hashCode() +
                 "," + AdaptiveIconHelper.isAdaptiveDisabled(context) +
                 "," + shape
+    }
+
+    private fun getPackageVersion(context: Context, packageName: String): Long {
+        if (packageName.isEmpty()) return 0L
+        return try {
+            context.packageManager.getPackageInfo(packageName, 0).longVersionCode
+        } catch (_: Exception) {
+            0L
+        }
     }
 }

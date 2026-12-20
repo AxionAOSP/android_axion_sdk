@@ -16,6 +16,8 @@ object ThemedIconPackLoader {
     private const val ATTR_PACKAGE = "package"
     private const val ATTR_DRAWABLE = "drawable"
 
+    private val componentDrawableMap = ArrayMap<android.content.ComponentName, String>()
+    private val componentItemCache = ArrayMap<android.content.ComponentName, ThemedIconItem>()
     private val drawableNameMap = ArrayMap<String, String>()
     private val themedItemCache = ArrayMap<String, ThemedIconItem>()
     private var packRes: Resources? = null
@@ -23,20 +25,54 @@ object ThemedIconPackLoader {
 
     @Synchronized
     @JvmStatic
+    fun getExternalThemedIconItem(
+        context: Context,
+        componentName: android.content.ComponentName,
+    ): ThemedIconItem? {
+        ensureLoadedLocked(context)
+        componentItemCache[componentName]?.let { return it }
+        val res = packRes ?: return null
+        val pack = loadedThemedIconPack.takeUnless { it.isNullOrEmpty() } ?: return null
+        val compDrawable = componentDrawableMap[componentName]
+        if (compDrawable != null) {
+            val resId = resolveDrawableId(res, pack, compDrawable)
+            if (resId != 0) {
+                val item = ThemedIconItem(res, resId)
+                componentItemCache[componentName] = item
+                return item
+            }
+        }
+        return getExternalThemedIconItemLocked(componentName.packageName)
+    }
+
+    @Synchronized
+    @JvmStatic
     fun getExternalThemedIconItem(context: Context, packageName: String): ThemedIconItem? {
+        ensureLoadedLocked(context)
+        return getExternalThemedIconItemLocked(packageName)
+    }
+
+    private fun ensureLoadedLocked(context: Context) {
         val currentPack = IconPackPreferenceStore.getThemedIconPackPackage(context)
-        val packChanged = (currentPack == null && loadedThemedIconPack != null) ||
-            (currentPack != null && currentPack != loadedThemedIconPack)
-        if (packChanged || packRes == null) {
+        val packChanged = currentPack != loadedThemedIconPack
+        if (packChanged || (packRes == null && currentPack.isNotEmpty())) {
+            componentDrawableMap.clear()
+            componentItemCache.clear()
             drawableNameMap.clear()
             themedItemCache.clear()
             loadedThemedIconPack = currentPack
-            packRes = loadExternalThemedIconPack(context, drawableNameMap, themedItemCache, currentPack)
+            packRes = loadExternalThemedIconPack(
+                context,
+                componentDrawableMap,
+                drawableNameMap,
+                themedItemCache,
+                currentPack,
+            )
         }
-        val cached = themedItemCache[packageName]
-        if (cached != null) {
-            return cached
-        }
+    }
+
+    private fun getExternalThemedIconItemLocked(packageName: String): ThemedIconItem? {
+        themedItemCache[packageName]?.let { return it }
         val res = packRes ?: return null
         val pack = loadedThemedIconPack.takeUnless { it.isNullOrEmpty() } ?: return null
         val drawableName = drawableNameMap[packageName] ?: return null
@@ -52,6 +88,9 @@ object ThemedIconPackLoader {
     @Synchronized
     @JvmStatic
     fun clearCache() {
+        IconPackPreferenceStore.clearCache()
+        componentDrawableMap.clear()
+        componentItemCache.clear()
         drawableNameMap.clear()
         themedItemCache.clear()
         packRes = null
@@ -68,6 +107,7 @@ object ThemedIconPackLoader {
 
     private fun loadExternalThemedIconPack(
         context: Context,
+        compMap: ArrayMap<android.content.ComponentName, String>,
         nameMap: ArrayMap<String, String>,
         itemMap: ArrayMap<String, ThemedIconItem>,
         packPackage: String?,
@@ -84,22 +124,24 @@ object ThemedIconPackLoader {
             Log.e(TAG, "Failed to load themed icon pack: $packPackage", e)
             return null
         }
+        var loadedAny = false
         val mapResId = res.getIdentifier("grayscale_icon_map", "xml", packPackage)
         if (mapResId != 0) {
-            loadThemedIconMapFromResource(itemMap, res, mapResId)
-            return res
+            loadThemedIconMapFromResource(itemMap, res, packPackage, mapResId)
+            loadedAny = true
         }
         val filterResId = res.getIdentifier("appfilter", "xml", packPackage)
         if (filterResId != 0) {
-            loadThemedIconMapFromAppFilter(nameMap, res, filterResId)
-            return res
+            loadThemedIconMapFromAppFilter(compMap, nameMap, res, filterResId)
+            loadedAny = true
         }
-        return null
+        return if (loadedAny) res else null
     }
 
     private fun loadThemedIconMapFromResource(
         map: ArrayMap<String, ThemedIconItem>,
         packRes: Resources,
+        packPackage: String,
         resId: Int,
     ) {
         try {
@@ -116,8 +158,17 @@ object ThemedIconPackLoader {
                     }
                     if (TAG_ICON == parser.name) {
                         val pkg = parser.getAttributeValue(null, ATTR_PACKAGE)
-                        val iconId = parser.getAttributeResourceValue(null, ATTR_DRAWABLE, 0)
-                        if (iconId != 0 && !pkg.isNullOrEmpty()) {
+                        if (pkg.isNullOrEmpty()) continue
+                        var iconId = parser.getAttributeResourceValue(null, ATTR_DRAWABLE, 0)
+                        if (iconId == 0) {
+                            val rawName = parser.getAttributeValue(null, ATTR_DRAWABLE)
+                                ?.removePrefix("@drawable/")
+                                ?.removePrefix("@mipmap/")
+                            if (!rawName.isNullOrEmpty()) {
+                                iconId = resolveDrawableId(packRes, packPackage, rawName)
+                            }
+                        }
+                        if (iconId != 0) {
                             map[pkg] = ThemedIconItem(packRes, iconId)
                         }
                     }
@@ -129,6 +180,7 @@ object ThemedIconPackLoader {
     }
 
     private fun loadThemedIconMapFromAppFilter(
+        compMap: ArrayMap<android.content.ComponentName, String>,
         map: ArrayMap<String, String>,
         packRes: Resources,
         resId: Int,
@@ -145,16 +197,30 @@ object ThemedIconPackLoader {
                     if (component.isNullOrEmpty() || drawableName.isNullOrEmpty()) {
                         continue
                     }
-                    val pkg = extractPackageFromComponent(component)
-                    if (pkg.isNullOrEmpty() || map.containsKey(pkg)) {
-                        continue
+                    val cn = parseComponent(component)
+                    if (cn != null && !compMap.containsKey(cn)) {
+                        compMap[cn] = drawableName
                     }
-                    map[pkg] = drawableName
+                    val pkg = cn?.packageName ?: extractPackageFromComponent(component)
+                    if (!pkg.isNullOrEmpty() && !map.containsKey(pkg)) {
+                        map[pkg] = drawableName
+                    }
                 }
             }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to parse themed appfilter", e)
         }
+    }
+
+    private fun parseComponent(raw: String): android.content.ComponentName? {
+        if (!raw.startsWith("ComponentInfo{") || !raw.endsWith("}")) return null
+        val inner = raw.substring(14, raw.length - 1)
+        val slash = inner.indexOf('/')
+        if (slash <= 0 || slash >= inner.length - 1) return null
+        val pkg = inner.substring(0, slash)
+        val clsPart = inner.substring(slash + 1)
+        val cls = if (clsPart.startsWith(".")) "$pkg$clsPart" else clsPart
+        return android.content.ComponentName(pkg, cls)
     }
 
     private fun extractPackageFromComponent(component: String): String? {

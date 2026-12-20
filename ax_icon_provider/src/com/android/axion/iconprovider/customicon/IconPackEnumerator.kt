@@ -16,6 +16,7 @@ import org.xmlpull.v1.XmlPullParserException
 object IconPackEnumerator {
     private const val TAG = "IconPackEnumerator"
     private const val XML_APPFILTER = "appfilter"
+    private const val XML_GRAYSCALE_ICON_MAP = "grayscale_icon_map"
     private const val TAG_ITEM = "item"
     private const val ATTR_COMPONENT = "component"
     private const val ATTR_DRAWABLE = "drawable"
@@ -27,22 +28,48 @@ object IconPackEnumerator {
         "com.dlto.atom.launcher.THEME",
     )
 
+    private val THEMED_ICON_PACK_ACTIONS = listOf(
+        "app.lawnchair.icons.THEMED_ICON",
+        "com.android.launcher3.action.THEMED_ICON",
+    )
+
     suspend fun listInstalledIconPacks(context: Context): List<IconPackInfo> =
         withContext(Dispatchers.IO) { listInstalledIconPacksBlocking(context) }
 
-    fun listInstalledIconPacksBlocking(context: Context): List<IconPackInfo> {
+    suspend fun listInstalledThemedIconPacks(context: Context): List<IconPackInfo> =
+        withContext(Dispatchers.IO) { listInstalledThemedIconPacksBlocking(context) }
+
+    fun listInstalledIconPacksBlocking(context: Context): List<IconPackInfo> =
+        queryIconPacksBlocking(context, includeThemedOnly = false)
+
+    fun listInstalledThemedIconPacksBlocking(context: Context): List<IconPackInfo> =
+        queryIconPacksBlocking(context, includeThemedOnly = true)
+
+    private fun queryIconPacksBlocking(
+        context: Context,
+        includeThemedOnly: Boolean,
+    ): List<IconPackInfo> {
         val pm = context.packageManager
         val packages = LinkedHashSet<String>()
         ICON_PACK_ACTIONS.forEach { action ->
             pm.queryIntentActivities(Intent(action), PackageManager.GET_META_DATA)
                 .forEach { packages.add(it.activityInfo.packageName) }
         }
+        if (includeThemedOnly) {
+            THEMED_ICON_PACK_ACTIONS.forEach { action ->
+                pm.queryIntentActivities(Intent(action), PackageManager.GET_META_DATA)
+                    .forEach { packages.add(it.activityInfo.packageName) }
+            }
+        }
         pm.getInstalledApplications(PackageManager.GET_META_DATA).forEach { app ->
-            if (hasAppFilter(context, app.packageName)) {
+            if (app.packageName != context.packageName &&
+                hasIconMap(context, app.packageName, includeThemedOnly)
+            ) {
                 packages.add(app.packageName)
             }
         }
         return packages.mapNotNull { packageName ->
+            if (packageName == context.packageName) return@mapNotNull null
             val appInfo = PackageManagerUtils.getApplicationInfo(context, packageName)
                 ?: return@mapNotNull null
             IconPackInfo(
@@ -60,19 +87,20 @@ object IconPackEnumerator {
 
         val map = HashMap<ComponentName, String>()
         try {
-            val parser = res.getXml(xmlId)
-            var eventType = parser.eventType
-            while (eventType != XmlPullParser.END_DOCUMENT) {
-                if (eventType == XmlPullParser.START_TAG && parser.name == TAG_ITEM) {
-                    val component = parser.getAttributeValue(null, ATTR_COMPONENT)
-                    val drawable = parser.getAttributeValue(null, ATTR_DRAWABLE)
-                    if (!component.isNullOrEmpty() && !drawable.isNullOrEmpty()) {
-                        parseComponent(component)?.let { cn ->
-                            map[cn] = drawable
+            res.getXml(xmlId).use { parser ->
+                var eventType = parser.eventType
+                while (eventType != XmlPullParser.END_DOCUMENT) {
+                    if (eventType == XmlPullParser.START_TAG && parser.name == TAG_ITEM) {
+                        val component = parser.getAttributeValue(null, ATTR_COMPONENT)
+                        val drawable = parser.getAttributeValue(null, ATTR_DRAWABLE)
+                        if (!component.isNullOrEmpty() && !drawable.isNullOrEmpty()) {
+                            parseComponent(component)?.let { cn ->
+                                map[cn] = drawable
+                            }
                         }
                     }
+                    eventType = parser.next()
                 }
-                eventType = parser.next()
             }
         } catch (e: XmlPullParserException) {
             Log.w(TAG, "Failed parsing $XML_APPFILTER for $packPackage", e)
@@ -93,18 +121,19 @@ object IconPackEnumerator {
         val seen = HashSet<String>()
         val result = mutableListOf<IconPackDrawableInfo>()
         try {
-            val parser = res.getXml(xmlId)
-            var eventType = parser.eventType
-            while (eventType != XmlPullParser.END_DOCUMENT) {
-                if (eventType == XmlPullParser.START_TAG && parser.name == TAG_ITEM) {
-                    val drawable = parser.getAttributeValue(null, ATTR_DRAWABLE)
-                    if (!drawable.isNullOrEmpty() && seen.add(drawable)) {
-                        val label = drawable.replace('_', ' ')
-                            .replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
-                        result.add(IconPackDrawableInfo(packPackage, drawable, label))
+            res.getXml(xmlId).use { parser ->
+                var eventType = parser.eventType
+                while (eventType != XmlPullParser.END_DOCUMENT) {
+                    if (eventType == XmlPullParser.START_TAG && parser.name == TAG_ITEM) {
+                        val drawable = parser.getAttributeValue(null, ATTR_DRAWABLE)
+                        if (!drawable.isNullOrEmpty() && seen.add(drawable)) {
+                            val label = drawable.replace('_', ' ')
+                                .replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+                            result.add(IconPackDrawableInfo(packPackage, drawable, label))
+                        }
                     }
+                    eventType = parser.next()
                 }
-                eventType = parser.next()
             }
         } catch (e: XmlPullParserException) {
             Log.w(TAG, "Failed to parse appfilter for $packPackage", e)
@@ -117,9 +146,15 @@ object IconPackEnumerator {
     fun getResources(context: Context, packPackage: String): Resources? =
         PackageManagerUtils.getResources(context, packPackage)
 
-    private fun hasAppFilter(context: Context, packageName: String): Boolean {
+    private fun hasIconMap(
+        context: Context,
+        packageName: String,
+        includeThemedOnly: Boolean,
+    ): Boolean {
         val res = PackageManagerUtils.getResources(context, packageName) ?: return false
-        return res.getIdentifier(XML_APPFILTER, "xml", packageName) != 0
+        if (res.getIdentifier(XML_APPFILTER, "xml", packageName) != 0) return true
+        return includeThemedOnly &&
+            res.getIdentifier(XML_GRAYSCALE_ICON_MAP, "xml", packageName) != 0
     }
 
     private fun parseComponent(raw: String): ComponentName? {
