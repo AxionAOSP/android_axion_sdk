@@ -33,8 +33,11 @@ import java.io.FileInputStream;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
+import java.util.TreeSet;
 
 final class AxKernelConfigLoader {
     private static final String TAG = "AxKernelConfigLoader";
@@ -307,24 +310,46 @@ final class AxKernelConfigLoader {
     }
 
     private static List<File> findPolicyDirs() {
-        List<File> policyDirs = new ArrayList<>();
+        Set<File> canonicalDirs = new LinkedHashSet<>();
         File[] files = new File(DIR_CPUFREQ).listFiles();
         if (files != null) {
-            Arrays.stream(files).filter(f -> f.isDirectory() && f.getName().startsWith(NODE_POLICY_PREFIX)).forEach(policyDirs::add);
+            for (File f : files) {
+                if (f.isDirectory() && f.getName().startsWith(NODE_POLICY_PREFIX)) {
+                    canonicalDirs.add(toCanonicalOrSelf(f));
+                }
+            }
         }
-        if (!policyDirs.isEmpty()) {
-            return policyDirs;
+        if (!canonicalDirs.isEmpty()) {
+            return new ArrayList<>(canonicalDirs);
         }
         File[] cpuFiles = new File(DIR_SYS_CPU).listFiles();
         if (cpuFiles != null) {
-            Arrays.stream(cpuFiles).map(f -> new File(f, NODE_CPUFREQ)).filter(File::isDirectory).filter(d -> !policyDirs.contains(d)).forEach(policyDirs::add);
+            for (File cpuDir : cpuFiles) {
+                if (!cpuDir.getName().startsWith("cpu")) continue;
+                File cpufreqDir = new File(cpuDir, NODE_CPUFREQ);
+                if (cpufreqDir.isDirectory()) {
+                    canonicalDirs.add(toCanonicalOrSelf(cpufreqDir));
+                }
+            }
         }
-        return policyDirs;
+        return new ArrayList<>(canonicalDirs);
+    }
+
+    private static File toCanonicalOrSelf(File file) {
+        try {
+            return file.getCanonicalFile();
+        } catch (IOException e) {
+            return file;
+        }
     }
 
     private static void findCpuFallback(ArrayList<KernelControlNode> controls, AxKernelMetricsReader.Config metricsConfig) {
         List<File> policyDirs = findPolicyDirs();
-        policyDirs.sort((a, b) -> Integer.compare(AxKernelUtils.extractNumber(a.getName()), AxKernelUtils.extractNumber(b.getName())));
+        policyDirs.sort((a, b) -> {
+            int maxFreqCmp = Integer.compare(readPolicyMaxFreq(a), readPolicyMaxFreq(b));
+            if (maxFreqCmp != 0) return maxFreqCmp;
+            return Integer.compare(AxKernelUtils.extractNumber(a.getName()), AxKernelUtils.extractNumber(b.getName()));
+        });
 
         int clusterIndex = DEFAULT_VALUE_ZERO;
         for (File policyDir : policyDirs) {
@@ -346,11 +371,30 @@ final class AxKernelConfigLoader {
         }
     }
 
+    private static int readPolicyMaxFreq(File policyDir) {
+        int maxF = AxKernelUtils.readSysfsInt(new File(policyDir, NODE_CPUINFO_MAX_FREQ).getAbsolutePath(), DEFAULT_VALUE_ZERO);
+        if (maxF > 0) return maxF;
+        return AxKernelUtils.readSysfsInt(new File(policyDir, NODE_SCALING_MAX_FREQ).getAbsolutePath(), DEFAULT_VALUE_ZERO);
+    }
+
     private static int[] readPolicyFrequencies(File policyDir) {
-        int[] frequencies = AxKernelUtils.readSysfsIntList(new File(policyDir, NODE_SCALING_AVAIL_FREQS).getAbsolutePath());
-        if (frequencies.length > 0) return frequencies;
-        frequencies = AxKernelUtils.readSysfsIntList(new File(policyDir, NODE_SCALING_BOOST_FREQS).getAbsolutePath());
-        if (frequencies.length > 0) return frequencies;
+        int[] baseFreqs = AxKernelUtils.readSysfsIntList(new File(policyDir, NODE_SCALING_AVAIL_FREQS).getAbsolutePath());
+        int[] boostFreqs = AxKernelUtils.readSysfsIntList(new File(policyDir, NODE_SCALING_BOOST_FREQS).getAbsolutePath());
+        if (baseFreqs.length > 0 || boostFreqs.length > 0) {
+            TreeSet<Integer> merged = new TreeSet<>();
+            for (int f : baseFreqs) {
+                if (f > 0) merged.add(f);
+            }
+            for (int f : boostFreqs) {
+                if (f > 0) merged.add(f);
+            }
+            if (!merged.isEmpty()) {
+                int[] result = new int[merged.size()];
+                int idx = 0;
+                for (int f : merged) result[idx++] = f;
+                return result;
+            }
+        }
         return readFallbackFrequencies(policyDir);
     }
 
@@ -454,8 +498,13 @@ final class AxKernelConfigLoader {
     }
 
     private static int[] readCpuIds(File policyDir, int fallbackId) {
+        File relatedFile = new File(policyDir, NODE_RELATED_CPUS);
+        if (relatedFile.isFile()) {
+            String text = AxKernelUtils.readSysfsString(relatedFile.getAbsolutePath());
+            int[] ids = AxKernelUtils.parseCpuIds(text);
+            if (ids.length > 0) return ids;
+        }
         File affectedFile = new File(policyDir, NODE_AFFECTED_CPUS);
-        if (!affectedFile.isFile()) affectedFile = new File(policyDir, NODE_RELATED_CPUS);
         if (affectedFile.isFile()) {
             String text = AxKernelUtils.readSysfsString(affectedFile.getAbsolutePath());
             int[] ids = AxKernelUtils.parseCpuIds(text);

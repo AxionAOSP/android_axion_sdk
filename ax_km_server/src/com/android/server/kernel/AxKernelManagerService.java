@@ -37,7 +37,9 @@ import com.android.server.kernel.KernelControlNode;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 public final class AxKernelManagerService {
     private static final String TAG = "AxKernelManager";
@@ -45,6 +47,7 @@ public final class AxKernelManagerService {
     private static final String SETTING_CPU_CLUSTER_COUNT = "ax_cpu_cluster_count";
     private static final String SETTING_CPU_CLUSTER_PREFIX = "ax_cpu_cluster_";
     private static final String SETTING_CPU_CLUSTER_SUFFIX = "_freqs";
+    private static final String SETTING_CPU_CLUSTER_CORES_SUFFIX = "_cores";
     private static final String SETTING_CPU_SMALL_FREQS = "ax_cpu_small_freqs";
     private static final String SETTING_CPU_BIG_FREQS = "ax_cpu_big_freqs";
     private static final String SETTING_CPU_PRIME_FREQS = "ax_cpu_prime_freqs";
@@ -301,7 +304,7 @@ public final class AxKernelManagerService {
     }
 
     private void publishMetadata(ArrayList<KernelControlNode> controls) {
-        ArrayMap<String, int[]> cpuFreqs = new ArrayMap<>();
+        LinkedHashMap<String, int[]> cpuFreqs = new LinkedHashMap<>();
         int[] gpuFreqs = null;
         for (KernelControlNode control : controls) {
             if (control.type == AxKernelControl.TYPE_CPU_MIN_FREQ) {
@@ -310,16 +313,36 @@ public final class AxKernelManagerService {
                 gpuFreqs = control.availableValues;
             }
         }
-        Settings.Secure.putIntForUser(mResolver, SETTING_CPU_CLUSTER_COUNT, cpuFreqs.size(), UserHandle.USER_CURRENT);
-        for (int i = 0; i < cpuFreqs.size(); i++) {
-            int[] freqs = cpuFreqs.valueAt(i);
-            String joined = join(freqs);
+        int totalClusters = cpuFreqs.size();
+        Settings.Secure.putIntForUser(mResolver, SETTING_CPU_CLUSTER_COUNT, totalClusters, UserHandle.USER_CURRENT);
+        int i = 0;
+        for (Map.Entry<String, int[]> entry : cpuFreqs.entrySet()) {
+            String joined = join(entry.getValue());
             Settings.Secure.putStringForUser(mResolver, SETTING_CPU_CLUSTER_PREFIX + i + SETTING_CPU_CLUSTER_SUFFIX, joined, UserHandle.USER_CURRENT);
-            saveClusterFreqs(i, cpuFreqs.size(), joined);
+            int[] groupCores = AxKernelUtils.parseCpuIds(entry.getKey());
+            if (groupCores.length > 0) {
+                Settings.Secure.putStringForUser(
+                        mResolver,
+                        SETTING_CPU_CLUSTER_PREFIX + i + SETTING_CPU_CLUSTER_CORES_SUFFIX,
+                        joinCsv(groupCores),
+                        UserHandle.USER_CURRENT);
+            }
+            saveClusterFreqs(i, totalClusters, joined);
+            i++;
         }
         if (gpuFreqs != null) {
             Settings.Secure.putStringForUser(mResolver, SETTING_GPU_FREQS, join(gpuFreqs), UserHandle.USER_CURRENT);
         }
+    }
+
+    private static String joinCsv(int[] values) {
+        if (values == null || values.length == 0) return EMPTY_STRING;
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < values.length; i++) {
+            if (i > 0) sb.append(',');
+            sb.append(values[i]);
+        }
+        return sb.toString();
     }
 
     private void saveClusterFreqs(int index, int totalClusters, String joined) {
