@@ -63,6 +63,7 @@ public final class ThemedIconSettings {
                 + "," + getBackgroundColorSource(context)
                 + "," + getForegroundColor(context)
                 + "," + getForegroundColorSource(context)
+                + "," + getAdaptiveBackgroundColor(context)
                 + "," + getColorPreset(context);
     }
 
