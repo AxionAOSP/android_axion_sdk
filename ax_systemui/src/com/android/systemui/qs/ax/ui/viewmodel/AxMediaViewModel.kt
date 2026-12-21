@@ -82,7 +82,8 @@ constructor(
 
     val currentSession: MediaSessionModel? by derivedStateOf {
         val selected = activeSessions.getOrNull(interactor.currentCarouselIndex)
-        selected?.takeIf { it.isDisplayable() && it.isActive } ?: activeSessions.firstOrNull { it.isActive }
+        selected?.takeIf { it.isDisplayable() && (it.isActive || it.isResume) }
+            ?: activeSessions.firstOrNull { it.isActive || it.isResume }
     }
 
     fun currentSession(surface: AxMediaSurface): MediaSessionModel? {

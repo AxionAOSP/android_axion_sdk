@@ -47,6 +47,7 @@ data class AxMediaMetadata(
     val rightAction: MediaActionModel,
     val additionalActions: List<MediaActionModel.Action>,
     val isActive: Boolean,
+    val isResume: Boolean,
     val canBeHidden: Boolean,
     val background: Icon?,
     val appIcon: Icon
@@ -70,6 +71,7 @@ fun MediaSessionModel.toMetadata(): AxMediaMetadata =
         rightAction = rightAction,
         additionalActions = additionalActions,
         isActive = isActive,
+        isResume = isResume,
         canBeHidden = canBeHidden,
         background = background,
         appIcon = appIcon
@@ -79,7 +81,7 @@ fun MediaSessionModel.isDisplayable(): Boolean = title.isNotBlank()
 
 fun MediaSessionModel.isVisibleOn(surface: AxMediaSurface): Boolean {
     if (!isDisplayable()) return false
-    return isActive
+    return isActive || isResume
 }
 
 class AxMediaSessionModel(
@@ -108,6 +110,7 @@ class AxMediaSessionModel(
             rightAction == other.rightAction &&
             additionalActions == other.additionalActions &&
             isActive == other.isActive &&
+            isResume == other.isResume &&
             canBeHidden == other.canBeHidden &&
             background == other.background &&
             appIcon == other.appIcon
