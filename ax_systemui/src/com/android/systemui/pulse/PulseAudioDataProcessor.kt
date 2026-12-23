@@ -15,10 +15,14 @@
  */
 package com.android.systemui.pulse
 
+import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioManager
 import android.media.audiofx.Visualizer
 import android.os.SystemClock
 import android.util.Log
 import com.android.systemui.dagger.SysUISingleton
+import com.android.systemui.dagger.qualifiers.Application
 import javax.inject.Inject
 import kotlin.math.exp
 import kotlin.math.ln
@@ -26,13 +30,21 @@ import kotlin.math.log10
 import kotlin.math.max
 import kotlin.math.pow
 import kotlin.math.sqrt
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 
 @SysUISingleton
 class PulseAudioDataProcessor @Inject constructor(
+    @Application private val context: Context,
+    @Application private val scope: CoroutineScope,
     private val displayRepository: PulseDisplayRepository
 ) {
     companion object {
@@ -49,11 +61,23 @@ class PulseAudioDataProcessor @Inject constructor(
         private const val A_WEIGHT_PEAK_HZ = 2500f
         private const val A_WEIGHT_GAIN = 0.4f
         private const val A_WEIGHT_OCTAVES = 2f
+        private const val STALL_TIMEOUT_MS = 1500L
+        private const val RECOVERY_INTERVAL_MS = 1500L
+        private const val MONITOR_INTERVAL_MS = 500L
+        private const val MAX_RECOVERY_ATTEMPTS = 2
     }
 
     private val lock = Any()
     private var state = AudioProcessingState()
     private var barCount = DEFAULT_BAR_COUNT
+    private var visualizerSessionId = 0
+    private var lastSignalTime = 0L
+    private var lastCallbackTime = 0L
+    private var lastRecoveryTime = 0L
+    private var lastTrackedSessionId = 0
+    private var recoveryAttemptsForSession = 0
+    private val failedSessions = mutableSetOf<Int>()
+    private var monitorJob: Job? = null
 
     private val _audioDataFlow = MutableSharedFlow<FloatArray>(
         replay = 0,
@@ -71,16 +95,126 @@ class PulseAudioDataProcessor @Inject constructor(
 
     private fun startCaptureLocked() {
         runCatching {
-            val viz = Visualizer(0)
-            viz.captureSize = Visualizer.getCaptureSizeRange()[1]
-            viz.setDataCaptureListener(CaptureListener(), Visualizer.getMaxCaptureRate(), false, true)
-            viz.enabled = true
-            state.visualizer = viz
+            startVisualizerLocked(0)
             state.isProcessing = true
+            val now = SystemClock.uptimeMillis()
+            lastSignalTime = now
+            lastCallbackTime = now
+            lastRecoveryTime = 0L
+            lastTrackedSessionId = 0
+            recoveryAttemptsForSession = 0
+            failedSessions.clear()
+            monitorJob?.cancel()
+            monitorJob = scope.launch(Dispatchers.IO) {
+                while (isActive) {
+                    delay(MONITOR_INTERVAL_MS)
+                    recoverVisualizerIfStalled()
+                }
+            }
         }.onFailure { e ->
             Log.e(TAG, "Failed to start visualizer", e)
             stopCaptureLocked()
         }
+    }
+
+    private fun startVisualizerLocked(sessionId: Int) {
+        val viz = Visualizer(sessionId)
+        try {
+            viz.captureSize = Visualizer.getCaptureSizeRange()[1]
+            viz.setDataCaptureListener(CaptureListener(), Visualizer.getMaxCaptureRate(), false, true)
+            viz.enabled = true
+        } catch (t: Throwable) {
+            runCatching { viz.release() }
+            throw t
+        }
+        state.visualizer = viz
+        visualizerSessionId = sessionId
+    }
+
+    private fun recoverVisualizerIfStalled() {
+        synchronized(lock) {
+            if (!state.isProcessing) return
+        }
+        val activeSessionId = findActiveMediaSessionId()
+        // Don't restart the visualizer when nothing is playing; silence is not a stall.
+        if (activeSessionId <= 0) return
+        synchronized(lock) {
+            if (!state.isProcessing) return
+            if (activeSessionId != lastTrackedSessionId) {
+                lastTrackedSessionId = activeSessionId
+                recoveryAttemptsForSession = 0
+            }
+            if (recoveryAttemptsForSession >= MAX_RECOVERY_ATTEMPTS) return
+            val now = SystemClock.uptimeMillis()
+            val noCallbacks = now - lastCallbackTime >= STALL_TIMEOUT_MS
+            val zeroEnergy = now - lastSignalTime >= STALL_TIMEOUT_MS
+            // A zero-energy stream on the global session while media is playing on another
+            // session means the visualizer needs to attach to that media session. Skip sessions
+            // that already failed to open (e.g. offloaded Dolby) to avoid endless restart loops.
+            val wrongSession =
+                visualizerSessionId != activeSessionId &&
+                    zeroEnergy &&
+                    !failedSessions.contains(activeSessionId)
+            if (!noCallbacks && !wrongSession) return
+            if (now - lastRecoveryTime < RECOVERY_INTERVAL_MS) return
+            lastRecoveryTime = now
+            lastCallbackTime = now
+            lastSignalTime = now
+            recoveryAttemptsForSession++
+            Log.d(
+                TAG,
+                "Visualizer stalled, restarting (previous session=$visualizerSessionId, attempt=$recoveryAttemptsForSession)"
+            )
+
+            releaseVisualizerLocked()
+            val sessionOpened = if (!failedSessions.contains(activeSessionId)) {
+                runCatching { startVisualizerLocked(activeSessionId) }
+                    .onFailure { failedSessions.add(activeSessionId) }
+                    .isSuccess
+            } else {
+                false
+            }
+            val restarted = sessionOpened || runCatching {
+                startVisualizerLocked(0)
+            }.isSuccess
+            if (!restarted) {
+                Log.w(TAG, "Failed to restart visualizer")
+            }
+        }
+    }
+
+    private fun findActiveMediaSessionId(): Int {
+        return try {
+            val audioManager = context.getSystemService(AudioManager::class.java) ?: return 0
+            audioManager.getActivePlaybackConfigurations()
+                .asSequence()
+                .filter { it.isActive }
+                .filter { config ->
+                    val usage = config.audioAttributes.usage
+                    usage == AudioAttributes.USAGE_MEDIA ||
+                        usage == AudioAttributes.USAGE_GAME ||
+                        usage == AudioAttributes.USAGE_UNKNOWN
+                }
+                .map { it.sessionId }
+                .firstOrNull { it > 0 } ?: 0
+        } catch (t: Throwable) {
+            Log.w(TAG, "Unable to query active media session", t)
+            0
+        }
+    }
+
+    private fun releaseVisualizerLocked() {
+        runCatching {
+            state.visualizer?.apply {
+                enabled = false
+                setDataCaptureListener(null, 0, false, false)
+                release()
+            }
+        }.onFailure { e ->
+            Log.w(TAG, "Failed to release visualizer", e)
+        }
+        state.visualizer = null
+        visualizerSessionId = 0
     }
 
     private inner class CaptureListener : Visualizer.OnDataCaptureListener {
@@ -88,6 +222,16 @@ class PulseAudioDataProcessor @Inject constructor(
 
         override fun onFftDataCapture(v: Visualizer?, fft: ByteArray?, samplingRate: Int) {
             if (fft == null || fft.size < 4) return
+            val now = SystemClock.uptimeMillis()
+            val hasSignal = fft.any { it.toInt() != 0 }
+            synchronized(lock) {
+                if (!state.isProcessing || v !== state.visualizer) return
+                lastCallbackTime = now
+                if (hasSignal) {
+                    lastSignalTime = now
+                    recoveryAttemptsForSession = 0
+                }
+            }
             processFFTData(fft, samplingRate)
         }
     }
@@ -99,17 +243,18 @@ class PulseAudioDataProcessor @Inject constructor(
     }
 
     private fun stopCaptureLocked() {
+        monitorJob?.cancel()
+        monitorJob = null
         if (!state.isProcessing && state.visualizer == null) return
 
-        runCatching {
-            state.visualizer?.apply {
-                enabled = false
-                setDataCaptureListener(null, 0, false, false)
-                release()
-            }
-        }.onFailure { e ->
-            Log.w(TAG, "Failed to release visualizer", e)
-        }
+        releaseVisualizerLocked()
+        visualizerSessionId = 0
+        lastSignalTime = 0L
+        lastCallbackTime = 0L
+        lastRecoveryTime = 0L
+        lastTrackedSessionId = 0
+        recoveryAttemptsForSession = 0
+        failedSessions.clear()
         state = AudioProcessingState()
     }
 
