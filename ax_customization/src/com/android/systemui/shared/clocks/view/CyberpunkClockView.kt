@@ -72,10 +72,9 @@ class CyberpunkClockView @JvmOverloads constructor(
 
     @Composable
     private fun SmallContent() {
-        val (time, date, isDoze, _, _, _, _, display) = rememberClockState()
+        val (time, _, isDoze, _, _, _, _, display) = rememberClockState()
         val fidget by state.fidgetTrigger
         val showDate = display !is DateDisplay.Hidden
-        val badgeDate = if (showDate) date else ""
 
         val cpYellow = Color(0xFFFCEE0A)
         val cpCyan = Color(0xFF00F0FF)
@@ -140,7 +139,7 @@ class CyberpunkClockView @JvmOverloads constructor(
                             }
                     ) {
                         ClockBadge(
-                            time, badgeDate,
+                            time,
                             cpCyan,
                             frameColor.copy(alpha = 0.3f),
                             statColor1.copy(alpha = 0.5f), statColor2.copy(alpha = 0.5f), statColor3.copy(alpha = 0.5f),
@@ -160,7 +159,7 @@ class CyberpunkClockView @JvmOverloads constructor(
                             }
                     ) {
                         ClockBadge(
-                            time, badgeDate,
+                            time,
                             cpRed,
                             frameColor.copy(alpha = 0.3f),
                             statColor1.copy(alpha = 0.5f), statColor2.copy(alpha = 0.5f), statColor3.copy(alpha = 0.5f),
@@ -170,14 +169,15 @@ class CyberpunkClockView @JvmOverloads constructor(
                     }
                 }
 
-                ClockBadge(time, badgeDate, primaryTimeColor, frameColor, statColor1, statColor2, statColor3, textColor, progress, isDoze, showDate)
+                ClockBadge(time, primaryTimeColor, frameColor, statColor1, statColor2, statColor3, textColor, progress, isDoze, showDate)
             }
         }
     }
 
     @Composable
     private fun LargeContent() {
-        val (time, date, isDoze, _, _, _, _, display) = rememberClockState()
+        val (time, _, isDoze, _, _, _, _, display) = rememberClockState()
+        val dateTextScale = rememberDateTextScale()
         val fidget by state.fidgetTrigger
 
         val cpYellow = Color(0xFFFCEE0A)
@@ -265,7 +265,7 @@ class CyberpunkClockView @JvmOverloads constructor(
                             text = dateStr.uppercase().ifEmpty { "2077" },
                             modifier = Modifier.padding(horizontal = 4.dp),
                             style = TextStyle(
-                                fontSize = 16.sp,
+                                fontSize = maxOf(10f, 16f * dateTextScale).sp,
                                 fontWeight = FontWeight.Bold,
                                 fontFamily = FontFamily.Monospace,
                                 color = barColor,
@@ -347,7 +347,6 @@ class CyberpunkClockView @JvmOverloads constructor(
     @Composable
     private fun ClockBadge(
         time: String,
-        date: String,
         primaryColor: Color,
         frameColor: Color,
         c1: Color, c2: Color, c3: Color,
@@ -363,7 +362,6 @@ class CyberpunkClockView @JvmOverloads constructor(
         }
         val badgeSeed = remember(progress > 0f) { kotlin.random.Random.nextFloat() }
         val dynSizeScale = rememberSmallClockSizeScale()
-        val infoSizeScale = maxOf(1f, dynSizeScale)
 
         Column(
             horizontalAlignment = colAlign,
@@ -441,17 +439,19 @@ class CyberpunkClockView @JvmOverloads constructor(
 
             if (showDate) {
                 Spacer(modifier = Modifier.height(12.dp))
-                Text(
-                    text = date.uppercase().ifEmpty { "2077" },
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    style = TextStyle(
-                        fontSize = 18.sp * infoSizeScale,
-                        fontWeight = FontWeight.Bold,
-                        fontFamily = FontFamily.Monospace,
-                        color = if (isDoze) Color.White else primaryColor,
-                        letterSpacing = 1.sp,
-                    ),
+                EnhancedDateArea(
+                    textColor = if (isDoze) Color.White else primaryColor,
+                    textSize = 18.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.sp,
+                    iconSize = 16.dp,
+                    uppercase = true,
+                    rowArrangement = when {
+                        isLeftAligned -> Arrangement.Start
+                        isRightAligned -> Arrangement.End
+                        else -> Arrangement.Center
+                    },
                 )
             }
         }

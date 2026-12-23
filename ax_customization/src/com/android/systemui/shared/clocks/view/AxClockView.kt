@@ -552,6 +552,12 @@ abstract class AxClockView @JvmOverloads constructor(
     @Composable
     protected fun rememberSmallClockSizeScale(): Float = rememberClockScaleState().value
 
+    @Composable
+    protected fun rememberDateTextScale(): Float {
+        val scale by ClockSettingsRepository.dateTextScale.collectAsState()
+        return scale
+    }
+
     private fun clockScaleState(repositoryScale: Float): ClockScaleState {
         return ClockScaleState(
             isLargeClock = isLargeClock,
@@ -580,18 +586,25 @@ abstract class AxClockView @JvmOverloads constructor(
         },
     ) {
         val display = viewModel.rememberResolvedDisplay()
+        val dateTextScale = rememberDateTextScale()
         val inverseModifier = inverseSizeScaleModifier()
+        val baseTextSize = if (textSize.isSp) maxOf(18f, textSize.value) else 18f
+        val scaledTextSize = if (textSize.isSp) {
+            maxOf(10f, baseTextSize * dateTextScale).sp
+        } else {
+            textSize
+        }
         QuickLookDateArea(
             modifier = modifier.then(inverseModifier),
             display = display,
             dateStr = state.dateStr,
             sizeScale = 1f,
             textColor = textColor,
-            textSize = textSize,
+            textSize = scaledTextSize,
             fontFamily = fontFamily,
             fontWeight = fontWeight,
             letterSpacing = letterSpacing,
-            iconSize = iconSize,
+            iconSize = (iconSize.value * dateTextScale).dp,
             uppercase = uppercase,
             rowArrangement = rowArrangement,
         )

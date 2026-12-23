@@ -213,6 +213,7 @@ class GeneralClockView @JvmOverloads constructor(
     @Composable
     private fun SmallContent() {
         val (time, date, isDoze, screenOff, regionDark, icon, tintIcon, display) = rememberClockState()
+        val dateTextScale = rememberDateTextScale()
 
         val dynSizeScale = rememberSmallClockSizeScale()
         val infoSizeScale = maxOf(1f, dynSizeScale)
@@ -265,7 +266,7 @@ class GeneralClockView @JvmOverloads constructor(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     style = TextStyle(
-                        fontSize = (18f * infoSizeScale).sp,
+                        fontSize = maxOf(10f, 18f * infoSizeScale * dateTextScale).sp,
                         fontWeight = FontWeight.Medium,
                         color = tintColor.copy(alpha = if (isDoze) 0.6f else 0.8f),
                         letterSpacing = 0.5.sp,
@@ -356,6 +357,7 @@ class GeneralClockView @JvmOverloads constructor(
                 startPadding = sidePadding,
                 horizontalAlign = horizontalAlign,
                 infoSizeScale = infoSizeScale,
+                dateTextScale = dateTextScale,
                 modifier = inverseModifier,
             )
         }
@@ -372,6 +374,7 @@ class GeneralClockView @JvmOverloads constructor(
         startPadding: androidx.compose.ui.unit.Dp,
         horizontalAlign: Alignment.Horizontal,
         infoSizeScale: Float,
+        dateTextScale: Float,
         modifier: Modifier = Modifier,
     ) {
         Column(
@@ -393,7 +396,7 @@ class GeneralClockView @JvmOverloads constructor(
                             bitmap = it.asImageBitmap(),
                             contentDescription = null,
                             colorFilter = if (tintIcon) ColorFilter.tint(textColor) else null,
-                            modifier = Modifier.size(20.dp * infoSizeScale),
+                            modifier = Modifier.size(maxOf(12f, 20f * infoSizeScale * dateTextScale).dp),
                         )
                         Spacer(modifier = Modifier.width(7.dp))
                     }
@@ -402,7 +405,7 @@ class GeneralClockView @JvmOverloads constructor(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         style = TextStyle(
-                            fontSize = textMajorSize * infoSizeScale,
+                            fontSize = maxOf(10f, textMajorSize.value * infoSizeScale * dateTextScale).sp,
                             fontWeight = FontWeight.Medium,
                             color = textColor,
                         ),

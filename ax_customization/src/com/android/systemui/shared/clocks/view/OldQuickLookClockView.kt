@@ -84,6 +84,7 @@ class OldQuickLookClockView @JvmOverloads constructor(
     @Composable
     private fun SmallContent() {
         val (time, date, isDoze, screenOff, regionDark, icon, tintIcon, display) = rememberClockState()
+        val dateTextScale = rememberDateTextScale()
 
         val dynSizeScale = rememberSmallClockSizeScale()
         val infoSizeScale = maxOf(1f, dynSizeScale)
@@ -143,7 +144,7 @@ class OldQuickLookClockView @JvmOverloads constructor(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     style = TextStyle(
-                        fontSize = dateTextSize * infoSizeScale,
+                        fontSize = maxOf(10f, dateTextSize.value * infoSizeScale * dateTextScale).sp,
                         fontWeight = FontWeight.Normal,
                         fontFamily = infoFontFamily,
                         color = textColor,
@@ -165,7 +166,7 @@ class OldQuickLookClockView @JvmOverloads constructor(
                                 bitmap = it.asImageBitmap(),
                                 contentDescription = null,
                                 colorFilter = if (tintIcon) ColorFilter.tint(textColor) else null,
-                                modifier = Modifier.size(20.dp * infoSizeScale),
+                                modifier = Modifier.size(maxOf(12f, 20f * infoSizeScale * dateTextScale).dp),
                             )
                             Spacer(modifier = Modifier.width(7.dp))
                         }
@@ -174,7 +175,7 @@ class OldQuickLookClockView @JvmOverloads constructor(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             style = TextStyle(
-                                fontSize = secondaryTextSize * infoSizeScale,
+                                fontSize = maxOf(10f, secondaryTextSize.value * infoSizeScale * dateTextScale).sp,
                                 fontWeight = FontWeight.Normal,
                                 fontFamily = infoFontFamily,
                                 color = textColor,

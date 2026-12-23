@@ -47,8 +47,8 @@ import androidx.compose.ui.unit.sp
 
 private const val TAG = "QuickLookDateArea"
 private const val LINE_HEIGHT_MULTIPLIER = 1.25f
-private const val MIN_INFO_TEXT_SIZE_SP = 18f
-private const val MIN_INFO_ICON_SIZE_DP = 20f
+private const val MIN_INFO_TEXT_SIZE_SP = 10f
+private const val MIN_INFO_ICON_SIZE_DP = 12f
 
 @Composable
 fun QuickLookDateArea(

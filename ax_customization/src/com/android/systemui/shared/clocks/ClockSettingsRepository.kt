@@ -40,6 +40,7 @@ object ClockSettingsRepository {
     const val SETTING_LOCKSCREEN_WIDGETS_ENABLED = "lockscreen_widgets_enabled"
     const val SETTING_LOCKSCREEN_WIDGETS_CONFIG = "lockscreen_widgets_config"
     const val SETTING_DATE_POSITION = "ax_clock_compose_date_position"
+    const val SETTING_DATE_TEXT_SCALE = "ax_clock_date_text_scale"
     const val SETTING_INFO_DISPLAY_MODE = "ax_clock_info_display_mode"
     const val SETTING_INFO_DISPLAY_SOURCES = "ax_clock_info_display_sources"
     const val SETTING_CLOCK_COLOR = "ax_clock_color"
@@ -88,6 +89,9 @@ object ClockSettingsRepository {
 
     const val SIZE_SCALE_MIN = 0.5f
     const val SIZE_SCALE_MAX = 1.35f
+    const val DATE_TEXT_SCALE_MIN = 0.75f
+    const val DATE_TEXT_SCALE_MAX = 1.6f
+    const val DATE_TEXT_SCALE_DEFAULT = 1f
     const val TOP_PADDING_MIN_DP = -24f
     const val TOP_PADDING_MAX_DP = 240f
     const val HORIZONTAL_CENTER_SNAP_THRESHOLD_DP = 12f
@@ -113,6 +117,9 @@ object ClockSettingsRepository {
         SIZE_SCALE_MAX,
     )
 
+    val dateTextScaleRange: ClosedFloatingPointRange<Float> =
+        DATE_TEXT_SCALE_MIN..DATE_TEXT_SCALE_MAX
+
     @JvmField val clockFaceUri: Uri = Settings.Secure.getUriFor(SETTING_CLOCK_FACE)
     @JvmField val sizeUri: Uri = Settings.Secure.getUriFor(SETTING_SIZE)
     @JvmField val sizeScaleUri: Uri = Settings.Secure.getUriFor(SETTING_SIZE_SCALE)
@@ -128,6 +135,7 @@ object ClockSettingsRepository {
     @JvmField val lockscreenWidgetsConfigUri: Uri =
         Settings.System.getUriFor(SETTING_LOCKSCREEN_WIDGETS_CONFIG)
     @JvmField val datePositionUri: Uri = Settings.Secure.getUriFor(SETTING_DATE_POSITION)
+    @JvmField val dateTextScaleUri: Uri = Settings.Secure.getUriFor(SETTING_DATE_TEXT_SCALE)
     @JvmField val infoDisplayModeUri: Uri = Settings.Secure.getUriFor(SETTING_INFO_DISPLAY_MODE)
     @JvmField val infoDisplaySourcesUri: Uri =
         Settings.Secure.getUriFor(SETTING_INFO_DISPLAY_SOURCES)
@@ -173,6 +181,9 @@ object ClockSettingsRepository {
 
     private val _isDateBelow = MutableStateFlow(false)
     val isDateBelow: StateFlow<Boolean> = _isDateBelow.asStateFlow()
+
+    private val _dateTextScale = MutableStateFlow(DATE_TEXT_SCALE_DEFAULT)
+    val dateTextScale: StateFlow<Float> = _dateTextScale.asStateFlow()
 
     private val _infoDisplayMode = MutableStateFlow(INFO_DISPLAY_AUTO)
     val infoDisplayMode: StateFlow<String> = _infoDisplayMode.asStateFlow()
@@ -246,6 +257,9 @@ object ClockSettingsRepository {
                 datePositionUri -> {
                     _isDateBelow.value = readDateBelow(cr)
                 }
+                dateTextScaleUri -> {
+                    _dateTextScale.value = readDateTextScale(cr)
+                }
                 infoDisplayModeUri -> {
                     _infoDisplayMode.value = readInfoDisplayMode(cr)
                     _infoDisplaySources.value = readInfoDisplaySources(cr)
@@ -297,6 +311,7 @@ object ClockSettingsRepository {
         cr.registerContentObserver(lockscreenWidgetsEnabledUri, false, observer)
         cr.registerContentObserver(lockscreenWidgetsConfigUri, false, observer)
         cr.registerContentObserver(datePositionUri, false, observer)
+        cr.registerContentObserver(dateTextScaleUri, false, observer)
         cr.registerContentObserver(infoDisplayModeUri, false, observer)
         cr.registerContentObserver(infoDisplaySourcesUri, false, observer)
         cr.registerContentObserver(clockColorUri, false, observer)
@@ -317,6 +332,7 @@ object ClockSettingsRepository {
         _topPaddingDp.value = readTopPaddingDp(cr)
         _lockscreenWidgetLayoutState.value = readLockscreenWidgetLayoutState(cr)
         _isDateBelow.value = readDateBelow(cr)
+        _dateTextScale.value = readDateTextScale(cr)
         _infoDisplayMode.value = readInfoDisplayMode(cr)
         _infoDisplaySources.value = readInfoDisplaySources(cr)
         _clockColorOverride.value = readClockColor(cr)
@@ -374,6 +390,22 @@ object ClockSettingsRepository {
             horizontalOffsetDp,
         )
         writeLayoutFloat(context.contentResolver, layout, SETTING_TOP_PADDING, topPaddingDp)
+    }
+
+    @JvmStatic
+    fun readDateTextScale(context: Context): Float {
+        return readDateTextScale(context.contentResolver)
+    }
+
+    @JvmStatic
+    fun writeDateTextScale(context: Context, scale: Float) {
+        init(context)
+        val clamped = scale.coerceIn(DATE_TEXT_SCALE_MIN, DATE_TEXT_SCALE_MAX)
+        Settings.Secure.putString(
+            context.contentResolver,
+            SETTING_DATE_TEXT_SCALE,
+            clamped.toString(),
+        )
     }
 
     @JvmStatic
@@ -471,6 +503,12 @@ object ClockSettingsRepository {
 
     private fun readDateBelow(cr: ContentResolver): Boolean {
         return Settings.Secure.getString(cr, SETTING_DATE_POSITION) == DATE_POSITION_BELOW
+    }
+
+    private fun readDateTextScale(cr: ContentResolver): Float {
+        return readFiniteFloat(cr, SETTING_DATE_TEXT_SCALE)
+            ?.coerceIn(DATE_TEXT_SCALE_MIN, DATE_TEXT_SCALE_MAX)
+            ?: DATE_TEXT_SCALE_DEFAULT
     }
 
     private fun readInfoDisplayMode(cr: ContentResolver): String {

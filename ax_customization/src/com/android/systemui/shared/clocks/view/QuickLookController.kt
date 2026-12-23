@@ -59,7 +59,7 @@ class QuickLookController(private val view: AxClockView) {
         val nextAlarmMillis = data.nextAlarmMillis ?: 0L
         val now = System.currentTimeMillis()
         nextAlarmFlow.value = if (nextAlarmMillis > now) {
-            val fmt = if (DateFormat.is24HourFormat(view.context)) "HH:mm" else "h:mm"
+            val fmt = if (DateFormat.is24HourFormat(view.context)) "HH:mm" else "h:mm a"
             DateFormat.format(fmt, nextAlarmMillis).toString()
         } else ""
     }
