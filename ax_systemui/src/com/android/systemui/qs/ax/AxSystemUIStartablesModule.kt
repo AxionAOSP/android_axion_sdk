@@ -17,6 +17,7 @@
 package com.android.systemui.qs.ax
 
 import com.android.systemui.CoreStartable
+import com.android.systemui.axfreeform.AxFlexibleWindowStartable
 import com.android.systemui.qs.ax.AxQsStartable
 import com.android.systemui.wallpapers.AxWallpaperZoomController
 import dagger.Binds
@@ -35,4 +36,9 @@ abstract class AxSystemUIStartablesModule {
     @IntoMap
     @ClassKey(AxWallpaperZoomController::class)
     abstract fun bindAxWallpaperZoomController(impl: AxWallpaperZoomController): CoreStartable
+
+    @Binds
+    @IntoMap
+    @ClassKey(AxFlexibleWindowStartable::class)
+    abstract fun bindAxFlexibleWindowStartable(impl: AxFlexibleWindowStartable): CoreStartable
 }
