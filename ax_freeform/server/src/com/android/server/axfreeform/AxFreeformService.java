@@ -43,6 +43,7 @@ import android.os.IBinder;
 import android.os.Process;
 import android.os.RemoteCallbackList;
 import android.os.RemoteException;
+import android.os.ServiceManager;
 import android.os.UserHandle;
 import android.provider.Settings;
 import android.util.Slog;
@@ -55,6 +56,7 @@ import android.window.WindowContainerTransaction;
 
 import com.android.server.SystemService;
 import com.android.server.UiThread;
+import com.android.server.wm.WindowManagerService;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -123,16 +125,31 @@ public class AxFreeformService extends SystemService {
             int rootTaskId, int leafTaskId, @Nullable Rect logicalBounds, int imeScreenTop) {
         AxFreeformService svc = sInstance;
         if (svc == null || logicalBounds == null || logicalBounds.isEmpty()) return -1;
+        float density = svc.mContext.getResources().getDisplayMetrics().density;
+        int conservativeMinTop = Math.round(64f * density);
+        int gapApprox = Math.round(10f * density);
         synchronized (svc.mLock) {
             VisualState vs = svc.mVisualStateByTask.get(leafTaskId);
             if (vs == null && rootTaskId > 0) {
                 vs = svc.mVisualStateByTask.get(rootTaskId);
             }
             if (vs == null || vs.screenBounds.isEmpty() || vs.scale <= 0.05f) return -1;
-            int overlapScreenPx = vs.screenBounds.bottom - imeScreenTop;
-            if (overlapScreenPx <= 2) return -1;
-            int overlapLogicalPx = Math.round(overlapScreenPx / vs.scale);
-            return Math.max(logicalBounds.top, logicalBounds.bottom - overlapLogicalPx);
+            int topScreen = vs.screenBounds.top;
+            int bottomScreen = vs.screenBounds.bottom;
+            int cardH = vs.screenBounds.height();
+            int naturalShiftedTop = (imeScreenTop - gapApprox) - cardH;
+            if (bottomScreen > imeScreenTop && naturalShiftedTop >= conservativeMinTop) {
+                topScreen = Math.min(topScreen, naturalShiftedTop);
+                bottomScreen = topScreen + cardH;
+            }
+            int visibleBottomScreen = Math.min(bottomScreen, imeScreenTop);
+            int visibleHeightScreen = Math.max(0, visibleBottomScreen - topScreen);
+            int visibleHeightLogical = Math.round(visibleHeightScreen / vs.scale);
+            int hiddenLogicalPx = logicalBounds.height() - visibleHeightLogical;
+            if (hiddenLogicalPx <= 4) return -1;
+            return Math.max(
+                    logicalBounds.top,
+                    Math.min(logicalBounds.bottom, logicalBounds.top + visibleHeightLogical));
         }
     }
 
@@ -846,6 +863,7 @@ public class AxFreeformService extends SystemService {
                 @Nullable Rect visualScreenBounds, float scale) {
             enforcePrivilegedCaller("updateFlexibleTaskVisualState");
             if (visualScreenBounds == null) return;
+            boolean changed = false;
             synchronized (mLock) {
                 if (rootTaskId > 0) {
                     VisualState vs = mVisualStateByTask.get(rootTaskId);
@@ -853,8 +871,12 @@ public class AxFreeformService extends SystemService {
                         vs = new VisualState();
                         mVisualStateByTask.put(rootTaskId, vs);
                     }
-                    vs.screenBounds.set(visualScreenBounds);
-                    vs.scale = scale;
+                    if (!vs.screenBounds.equals(visualScreenBounds)
+                            || Math.abs(vs.scale - scale) > 0.001f) {
+                        vs.screenBounds.set(visualScreenBounds);
+                        vs.scale = scale;
+                        changed = true;
+                    }
                 }
                 if (leafTaskId > 0) {
                     VisualState vs = mVisualStateByTask.get(leafTaskId);
@@ -862,8 +884,22 @@ public class AxFreeformService extends SystemService {
                         vs = new VisualState();
                         mVisualStateByTask.put(leafTaskId, vs);
                     }
-                    vs.screenBounds.set(visualScreenBounds);
-                    vs.scale = scale;
+                    if (!vs.screenBounds.equals(visualScreenBounds)
+                            || Math.abs(vs.scale - scale) > 0.001f) {
+                        vs.screenBounds.set(visualScreenBounds);
+                        vs.scale = scale;
+                        changed = true;
+                    }
+                }
+            }
+            if (changed) {
+                try {
+                    Object wm = ServiceManager.getService(Context.WINDOW_SERVICE);
+                    if (wm instanceof WindowManagerService wms) {
+                        wms.notifyFlexibleTaskInsetsChanged(rootTaskId, leafTaskId);
+                    }
+                } catch (Throwable t) {
+                    Slog.w(TAG, "Failed notifying flexible task insets changed", t);
                 }
             }
         }

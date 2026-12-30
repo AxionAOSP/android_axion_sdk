@@ -197,6 +197,21 @@ class AxFlexibleWindowController(
                     focusable: Boolean,
                 ) = syncSessionTaskFocusable(session, focusable)
 
+                override fun onVisualTargetChanged(
+                    session: AxFlexibleWindowSession,
+                    targetBounds: Rect,
+                    targetScale: Float,
+                ) {
+                    if (!session.closing && !session.exitingToFullscreenOrSplit) {
+                        freeformManager?.updateFlexibleTaskVisualState(
+                            session.rootTaskId,
+                            session.topLeafTaskId,
+                            targetBounds,
+                            targetScale,
+                        )
+                    }
+                }
+
                 override fun onVisualStateSettled(session: AxFlexibleWindowSession) =
                     onSessionVisualBoundsSettled(session)
 
@@ -560,9 +575,15 @@ class AxFlexibleWindowController(
         session.savedNormalCropLogicalH = logical.height().toFloat()
         session.currentScale = initScale
         session.savedNormalScale = initScale
+        val minBottomMargin = (14f * gestureCoordinator.density).roundToInt()
+        val maxTop = max(
+            session.headerTopExtraPx + minBottomMargin,
+            screenH - minBottomMargin - initVisual.height(),
+        )
+        val clampedTop = min(initVisual.top + session.headerTopExtraPx, maxTop)
+        initVisual.offsetTo(initVisual.left, clampedTop)
         session.currentX = initVisual.left.toFloat()
-        session.currentY = (initVisual.top + session.headerTopExtraPx).toFloat()
-        initVisual.offset(0, session.headerTopExtraPx)
+        session.currentY = initVisual.top.toFloat()
         session.visualBounds.set(initVisual)
         session.savedNormalBounds.set(initVisual)
         session.hiddenForKeyguard = keyguardVisible

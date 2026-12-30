@@ -38,6 +38,11 @@ class AxFlexibleGestureCoordinator(
         fun onRequestMaximize(session: AxFlexibleWindowSession)
         fun onRequestFocus(session: AxFlexibleWindowSession)
         fun onSyncTaskFocusable(session: AxFlexibleWindowSession, focusable: Boolean)
+        fun onVisualTargetChanged(
+            session: AxFlexibleWindowSession,
+            targetBounds: Rect,
+            targetScale: Float,
+        )
         fun onVisualStateSettled(session: AxFlexibleWindowSession)
         fun resolveStashTargetY(
             session: AxFlexibleWindowSession,
@@ -54,7 +59,8 @@ class AxFlexibleGestureCoordinator(
         private set
     var densityDpi: Int = DisplayMetrics.DENSITY_XHIGH
         private set
-    private var density: Float = 3.0f
+    var density: Float = 3.0f
+        private set
     private var topInsetPx: Int = 0
     private var bottomInsetPx: Int = 0
 
@@ -716,16 +722,15 @@ class AxFlexibleGestureCoordinator(
                     s.cropLogicalHBeforeIme = s.currentCropLogicalH
                     s.imeShifted = true
                 }
-                val minTop = max(topInsetPx + dp(6f), dp(28f)) + s.headerTopExtraPx
+                val isLandscapeDisplay = screenW > screenH
+                val minTopFloor = if (isLandscapeDisplay) dp(10f) else dp(28f)
+                val minTopPad = if (isLandscapeDisplay) dp(4f) else dp(6f)
+                val minTop = max(topInsetPx + minTopPad, minTopFloor) + s.headerTopExtraPx
                 val availVisH = maxAllowedBottom - minTop
                 val targetTop: Float
                 val targetCropH: Float
                 if (availVisH < baseVisH) {
-                    var overflowPx = baseVisH - availVisH
-                    if (screenW > screenH) {
-                        overflowPx = min(overflowPx, (screenH * 0.55f).roundToInt())
-                    }
-                    val croppedVisH = max(dp(110f), baseVisH - overflowPx)
+                    val croppedVisH = max(dp(120f), availVisH)
                     targetTop = minTop.toFloat()
                     targetCropH = croppedVisH / scale
                 } else {
@@ -734,6 +739,13 @@ class AxFlexibleGestureCoordinator(
                 }
                 val finalVisW = s.visualWidth
                 val finalVisH = (targetCropH * scale).roundToInt()
+                val targetLeft = s.currentX.roundToInt()
+                val targetTopInt = targetTop.roundToInt()
+                callbacks.onVisualTargetChanged(
+                    s,
+                    Rect(targetLeft, targetTopInt, targetLeft + finalVisW, targetTopInt + finalVisH),
+                    s.currentScale,
+                )
                 s.physics.animateTo(
                     s.currentX, s.currentY, s.currentScale, s.currentCropLogicalH, 1.0f,
                     true,
@@ -744,6 +756,8 @@ class AxFlexibleGestureCoordinator(
                     Runnable { s.syncChromeGeometryOnMain(finalVisW, finalVisH, s.visualCornerRadiusPx) },
                     Runnable { callbacks.onVisualStateSettled(s) },
                 )
+            } else {
+                callbacks.onVisualTargetChanged(s, s.visualBounds, s.currentScale)
             }
         } else if (s.imeShifted) {
             s.imeShifted = false
@@ -756,6 +770,13 @@ class AxFlexibleGestureCoordinator(
             s.cropLogicalHBeforeIme = 0f
             val finalVisW = s.visualWidth
             val finalVisH = (restoreCropH * max(0.10f, s.currentScale)).roundToInt()
+            val targetLeft = s.currentX.roundToInt()
+            val targetTopInt = restoreTop.roundToInt()
+            callbacks.onVisualTargetChanged(
+                s,
+                Rect(targetLeft, targetTopInt, targetLeft + finalVisW, targetTopInt + finalVisH),
+                s.currentScale,
+            )
             s.physics.animateTo(
                 s.currentX, s.currentY, s.currentScale, s.currentCropLogicalH, 1.0f,
                 true,

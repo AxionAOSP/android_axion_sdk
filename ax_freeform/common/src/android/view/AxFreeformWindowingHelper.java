@@ -111,12 +111,13 @@ public final class AxFreeformWindowingHelper {
             float scale,
             int staggerIndex) {
         float density = densityDpi / (float) DisplayMetrics.DENSITY_DEFAULT;
+        boolean displayLandscape = displayWidth > displayHeight;
         int scaledW = Math.round(logicalBounds.width() * scale);
         int scaledH = Math.round(logicalBounds.height() * scale);
         int marginPx = Math.round(14f * density);
-        int topSafePx = Math.round(52f * density);
-        int bottomSafePx = Math.round(36f * density);
-        int offsetStep = Math.round(22f * density) * (staggerIndex % 3);
+        int topSafePx = Math.round((displayLandscape ? 16f : 52f) * density);
+        int bottomSafePx = Math.round((displayLandscape ? 16f : 36f) * density);
+        int offsetStep = Math.round((displayLandscape ? 14f : 22f) * density) * (staggerIndex % 3);
 
         int left = Math.max(marginPx, ((displayWidth - scaledW) / 2) + offsetStep);
         left = Math.min(left, Math.max(marginPx, displayWidth - scaledW - marginPx));
