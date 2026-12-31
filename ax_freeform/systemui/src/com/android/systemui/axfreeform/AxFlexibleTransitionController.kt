@@ -57,6 +57,7 @@ class AxFlexibleTransitionController(
         fun findSessionByTaskInfo(taskInfo: RunningTaskInfo?): AxFlexibleWindowSession?
         fun isManagedTask(taskInfo: android.app.TaskInfo?): Boolean
         fun markManagedTask(taskId: Int)
+        fun tryAdoptLaunchedFreeformTask(taskInfo: RunningTaskInfo): Boolean
         fun sanitizeOrphanFreeformTask(taskInfo: RunningTaskInfo)
         fun onHomeOrRecentsActivated()
         fun requestFocus(session: AxFlexibleWindowSession)
@@ -123,8 +124,12 @@ class AxFlexibleTransitionController(
         activeTransitionFinishers.remove(transition)
         pendingOpenTransitions.remove(transition)
         pendingRaiseTransitions.remove(transition)
-        pendingCloseTransitions.remove(transition)
-        pendingMaximizes.remove(transition)
+        pendingCloseTransitions.remove(transition)?.let { closingSession ->
+            mainExecutor.execute { host.cleanupAndDeleteSession(closingSession) }
+        }
+        pendingMaximizes.remove(transition)?.let { maxSpec ->
+            mainExecutor.execute { host.cleanupAndDeleteSession(maxSpec.session) }
+        }
     }
 
     override fun startAnimation(
@@ -179,6 +184,7 @@ class AxFlexibleTransitionController(
         var hasNonSessionChanges = false
         var matchedSessionOpening = false
         var homeOrRecentsOpening = false
+        val adoptedLeashes = ArrayList<SurfaceControl>()
 
         for (change in info.changes) {
             val s = resolveOwningSession(change, info)
@@ -199,8 +205,8 @@ class AxFlexibleTransitionController(
                     matchedRootChange = change
                 }
             } else if (!change.hasFlags(TransitionInfo.FLAG_IS_WALLPAPER)) {
-                hasNonSessionChanges = true
                 val ti = change.taskInfo
+                var adoptedThisChange = false
                 if (ti != null && TransitionUtil.isOpeningType(change.mode)) {
                     if (ti.activityType == android.app.WindowConfiguration.ACTIVITY_TYPE_HOME ||
                         ti.activityType == android.app.WindowConfiguration.ACTIVITY_TYPE_RECENTS
@@ -210,14 +216,31 @@ class AxFlexibleTransitionController(
                         !ti.hasParentTask() &&
                         !host.isManagedTask(ti)
                     ) {
-                        host.sanitizeOrphanFreeformTask(ti)
+                        if (host.tryAdoptLaunchedFreeformTask(ti)) {
+                            adoptedThisChange = true
+                            adoptedLeashes.add(change.leash)
+                            startT.hide(change.leash).setAlpha(change.leash, 0f)
+                            finishT.hide(change.leash).setAlpha(change.leash, 0f)
+                        } else {
+                            host.sanitizeOrphanFreeformTask(ti)
+                        }
                     }
+                }
+                if (!adoptedThisChange) {
+                    hasNonSessionChanges = true
                 }
             }
         }
 
         if (homeOrRecentsOpening && !isExplicitOpen && !matchedSessionOpening) {
             host.onHomeOrRecentsActivated()
+        }
+
+        if (matchedSession == null && adoptedLeashes.isNotEmpty()) {
+            preserveOtherOpenSessionsInTransition(null, info, startT, finishT)
+            startT.apply()
+            finishCallback.onTransitionFinished(null)
+            return true
         }
 
         val session = matchedSession ?: return false
@@ -261,7 +284,7 @@ class AxFlexibleTransitionController(
                 return false
             }
             for (c in info.changes) {
-                if (TransitionUtil.isOpeningType(c.mode)) {
+                if (TransitionUtil.isOpeningType(c.mode) && !adoptedLeashes.contains(c.leash)) {
                     startT.show(c.leash).setAlpha(c.leash, 1f)
                 }
             }
@@ -294,7 +317,7 @@ class AxFlexibleTransitionController(
                 }
                 continue
             }
-            if (TransitionUtil.isOpeningType(change.mode)) {
+            if (TransitionUtil.isOpeningType(change.mode) && !adoptedLeashes.contains(change.leash)) {
                 startT.show(change.leash).setAlpha(change.leash, 1f)
             }
         }

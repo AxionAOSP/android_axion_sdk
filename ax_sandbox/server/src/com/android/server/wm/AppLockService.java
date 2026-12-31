@@ -431,7 +431,9 @@ public class AppLockService {
                     try {
                         int oldUserId = Integer.parseInt(mLastFocusedAppKey.substring(0, colon));
                         String oldPkg = mLastFocusedAppKey.substring(colon + 1);
-                        markSessionLocked(oldPkg, oldUserId);
+                        if (!isVisibleMultiWindowApp(oldPkg, oldUserId)) {
+                            markSessionLocked(oldPkg, oldUserId);
+                        }
                     } catch (NumberFormatException ignored) {
                     }
                 }
@@ -502,9 +504,11 @@ public class AppLockService {
             } else {
                 markSessionLocked(r.packageName, r.mUserId);
             }
+            DisplayContent defaultDc = mAtms.mWindowManager.getDefaultDisplayContentLocked();
             if (WindowConfiguration.isFloating(r.getWindowingMode())) {
-                lockVisibleFullscreenApps(mAtms.mWindowManager.getDefaultDisplayContentLocked());
+                lockVisibleFullscreenApps(defaultDc);
             }
+            lockVisibleMultiWindowApps(defaultDc);
         }
     }
 
@@ -766,6 +770,29 @@ public class AppLockService {
         } catch (Exception ignored) {
         }
         r.abortAndClearOptionsAnimation();
+    }
+
+    private boolean isVisibleMultiWindowApp(String packageName, int userId) {
+        if (TextUtils.isEmpty(packageName)) return false;
+        DisplayContent dc = mAtms.mWindowManager.getDefaultDisplayContentLocked();
+        if (dc == null || dc.getDefaultTaskDisplayArea() == null) return false;
+        return dc.getDefaultTaskDisplayArea().getTask(task -> {
+            if (!task.isLeafTask() || !task.isVisible()) {
+                return false;
+            }
+            int mode = task.getWindowingMode();
+            if (!WindowConfiguration.inMultiWindowMode(mode)
+                    && !WindowConfiguration.isFloating(mode)) {
+                return false;
+            }
+            ActivityRecord top = task.topRunningActivityLocked();
+            if (top != null && top.mUserId == userId
+                    && TextUtils.equals(packageName, top.packageName)) {
+                return true;
+            }
+            return task.mUserId == userId
+                    && TextUtils.equals(packageName, task.getBasePackageName());
+        }) != null;
     }
 
     private void lockVisibleMultiWindowApps(DisplayContent dc) {

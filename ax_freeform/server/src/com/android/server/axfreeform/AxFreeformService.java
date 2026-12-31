@@ -121,6 +121,24 @@ public class AxFreeformService extends SystemService {
         sInstance = this;
     }
 
+    public static void onFlexibleTaskActivated(int leafTaskId) {
+        AxFreeformService svc = sInstance;
+        if (svc == null || leafTaskId <= 0) return;
+        svc.mHandler.post(() -> {
+            IAxFlexibleShellController shell;
+            synchronized (svc.mLock) {
+                shell = svc.mShellController;
+            }
+            if (shell != null) {
+                try {
+                    shell.launchFlexibleTask(leafTaskId, null);
+                } catch (RemoteException e) {
+                    Slog.w(TAG, "Failed activating existing flexible task " + leafTaskId, e);
+                }
+            }
+        });
+    }
+
     public static int computeAdjustedImeTopForTask(
             int rootTaskId, int leafTaskId, @Nullable Rect logicalBounds, int imeScreenTop) {
         AxFreeformService svc = sInstance;

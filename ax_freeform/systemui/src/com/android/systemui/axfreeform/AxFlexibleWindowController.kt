@@ -118,10 +118,12 @@ class AxFlexibleWindowController(
         val existingTaskId: Int,
         val pendingIntent: PendingIntent?,
         val fillInIntent: Intent?,
+        val adoptedOnly: Boolean = false,
     )
 
     override val sessions = ArrayList<AxFlexibleWindowSession>()
     private val pendingChildLaunches = ArrayMap<AxFlexibleWindowSession, PendingChildLaunch>()
+    private val pendingAdoptedTasks = android.util.SparseArray<RunningTaskInfo>()
     private val managedTaskIds: MutableSet<Int> = Collections.newSetFromMap(ConcurrentHashMap())
 
     override var freeformManager: AxFreeformManager? = null
@@ -171,7 +173,7 @@ class AxFlexibleWindowController(
     }
 
     fun init() {
-        AxFlexibleShellBridge.setManagedTaskPredicate(this::isManagedTask)
+        AxFlexibleShellBridge.setManagedTaskPredicate(this::isBridgeManagedTask)
         AxFlexibleShellBridge.setBeforeBackNavHook(this::onBeforeStartBackNavigation)
         freeformManager = AxFreeformManager.from(context)
         val cfg = context.resources.configuration
@@ -246,6 +248,13 @@ class AxFlexibleWindowController(
         mainExecutor.executeDelayed(::sanitizeOrphanedFreeformTasksOnDefaultDisplay, 400L)
     }
 
+    private fun isBridgeManagedTask(taskInfo: TaskInfo?): Boolean {
+        if (isManagedTask(taskInfo)) return true
+        if (taskInfo == null || isAxPcModeOnDefaultDisplay()) return false
+        return taskInfo.displayId == DEFAULT_DISPLAY &&
+            taskInfo.windowingMode == WINDOWING_MODE_FREEFORM
+    }
+
     override fun isManagedTask(taskInfo: TaskInfo?): Boolean {
         if (taskInfo == null) return false
         if (managedTaskIds.contains(taskInfo.taskId)) return true
@@ -286,6 +295,75 @@ class AxFlexibleWindowController(
         } catch (e: Throwable) {
             Slog.w(TAG, "Failed sanitizing orphaned freeform tasks", e)
         }
+    }
+
+    override fun tryAdoptLaunchedFreeformTask(taskInfo: RunningTaskInfo): Boolean {
+        if (keyguardVisible || isAxPcModeOnDefaultDisplay()) return false
+        if (taskInfo.displayId != DEFAULT_DISPLAY || taskInfo.token == null) return false
+        val hasOpenSession = sessions.any {
+            !it.closing && !it.exitingToFullscreenOrSplit &&
+                it.state != AxFlexibleWindowSession.STATE_BUBBLED
+        }
+        if (!hasOpenSession) return false
+
+        val comp = AxFlexibleWindowSession.resolveOwnerComponent(taskInfo)
+        val pkg = comp?.packageName ?: taskInfo.baseIntent?.component?.packageName
+        if (pkg.isNullOrEmpty() ||
+            AxFlexibleWindowSession.isSystemPromptOverlayPackage(pkg) ||
+            AxFreeformWindowingHelper.isPackageBlacklisted(pkg) ||
+            isInCallComponent(comp) ||
+            isInCallComponent(taskInfo.topActivity)
+        ) {
+            return false
+        }
+
+        val adoptedId = taskInfo.taskId
+        managedTaskIds.add(adoptedId)
+        pendingAdoptedTasks.put(adoptedId, taskInfo)
+        mainExecutor.execute {
+            var handedOff = false
+            try {
+                val liveInfo = findRunningTaskOnDefaultDisplayById(adoptedId)
+                if (liveInfo == null) {
+                    return@execute
+                }
+                val existing = findSessionByPackage(pkg, taskInfo.userId)
+                if (existing != null && !existing.closing) {
+                    pendingAdoptedTasks.remove(adoptedId)
+                    val rootInfo = existing.rootTaskInfo
+                    if (rootInfo != null && liveInfo.token != null && !existing.ownsTask(adoptedId)) {
+                        val wct = WindowContainerTransaction()
+                        wct.reparent(liveInfo.token, rootInfo.token, true)
+                        wct.setWindowingMode(liveInfo.token, WINDOWING_MODE_UNDEFINED)
+                        wct.setBounds(liveInfo.token, existing.logicalBounds)
+                        taskOrganizer.applyTransaction(wct)
+                        handedOff = true
+                    } else if (existing.ownsTask(adoptedId) ||
+                        pendingChildLaunches[existing]?.existingTaskId == adoptedId
+                    ) {
+                        handedOff = true
+                    }
+                    focusAndRestoreExistingSession(existing, null, null, null, pkg)
+                } else {
+                    handedOff = launchAppOnMain(
+                        pkg,
+                        comp?.className,
+                        taskInfo.userId,
+                        adoptedId,
+                        null,
+                        null,
+                        null,
+                        adoptedOnly = true,
+                    )
+                }
+            } finally {
+                if (!handedOff) {
+                    pendingAdoptedTasks.remove(adoptedId)
+                    managedTaskIds.remove(adoptedId)
+                }
+            }
+        }
+        return true
     }
 
     override fun sanitizeOrphanFreeformTask(taskInfo: RunningTaskInfo) {
@@ -490,7 +568,8 @@ class AxFlexibleWindowController(
         startBounds: Rect?,
         pendingIntent: PendingIntent?,
         fillInIntent: Intent?,
-    ) {
+        adoptedOnly: Boolean = false,
+    ): Boolean {
         val resolvedUser = if (userId == UserHandle.USER_CURRENT || userId < 0) {
             ActivityManager.getCurrentUser()
         } else {
@@ -500,7 +579,7 @@ class AxFlexibleWindowController(
         if (pkg.isNullOrEmpty() && pendingIntent != null) {
             pkg = pendingIntent.creatorPackage
         }
-        if (pkg.isNullOrEmpty() || AxFreeformWindowingHelper.isPackageBlacklisted(pkg)) return
+        if (pkg.isNullOrEmpty() || AxFreeformWindowingHelper.isPackageBlacklisted(pkg)) return false
 
         if (pendingSplitPrimaryTaskId > 0 && isPendingSplitSelectionWaiting()) {
             if (pairAppIntoPendingSplitScreen(
@@ -512,14 +591,14 @@ class AxFlexibleWindowController(
                     fillInIntent,
                 )
             ) {
-                return
+                return false
             }
         }
 
         val existing = findSessionByPackage(pkg, resolvedUser)
         if (existing != null && !existing.closing) {
-            focusAndRestoreExistingSession(existing, startBounds, pendingIntent, fillInIntent)
-            return
+            focusAndRestoreExistingSession(existing, startBounds, pendingIntent, fillInIntent, pkg)
+            return false
         }
 
         refreshDisplayMetrics()
@@ -530,9 +609,12 @@ class AxFlexibleWindowController(
             pendingIntent == null -> findRunningStandardTaskByPackage(pkg, resolvedUser)
             else -> null
         }
+        if (adoptedOnly && runningTask == null) {
+            return false
+        }
 
         val landscapeApp = resolveIsLandscapeApp(pkg, activityName, resolvedUser, runningTask)
-        val display = displayController.getDisplay(DEFAULT_DISPLAY) ?: return
+        val display = displayController.getDisplay(DEFAULT_DISPLAY) ?: return false
         val screenW = gestureCoordinator.screenW
         val screenH = gestureCoordinator.screenH
         val maxDim = max(screenW, screenH)
@@ -575,13 +657,41 @@ class AxFlexibleWindowController(
         session.savedNormalCropLogicalH = logical.height().toFloat()
         session.currentScale = initScale
         session.savedNormalScale = initScale
-        val minBottomMargin = (14f * gestureCoordinator.density).roundToInt()
+        val minMargin = (14f * gestureCoordinator.density).roundToInt()
+        val maxLeft = max(minMargin, screenW - minMargin - initVisual.width())
         val maxTop = max(
-            session.headerTopExtraPx + minBottomMargin,
-            screenH - minBottomMargin - initVisual.height(),
+            session.headerTopExtraPx + minMargin,
+            screenH - minMargin - initVisual.height(),
         )
-        val clampedTop = min(initVisual.top + session.headerTopExtraPx, maxTop)
-        initVisual.offsetTo(initVisual.left, clampedTop)
+        var clampedLeft = initVisual.left.coerceIn(minMargin, maxLeft)
+        var clampedTop = (initVisual.top + session.headerTopExtraPx).coerceIn(
+            session.headerTopExtraPx + minMargin,
+            maxTop,
+        )
+        val topNormal = sessions.lastOrNull {
+            !it.closing && !it.exitingToFullscreenOrSplit &&
+                it.state == AxFlexibleWindowSession.STATE_NORMAL
+        }
+        val overlapThreshold = (14f * gestureCoordinator.density).roundToInt()
+        val stepOffset = (22f * gestureCoordinator.density).roundToInt()
+        if (topNormal != null &&
+            abs(clampedLeft - topNormal.visualBounds.left) < overlapThreshold &&
+            abs(clampedTop - topNormal.visualBounds.top) < overlapThreshold
+        ) {
+            val nextLeft = if (clampedLeft + stepOffset <= maxLeft) {
+                clampedLeft + stepOffset
+            } else {
+                max(minMargin, clampedLeft - stepOffset)
+            }
+            val nextTop = if (clampedTop + stepOffset <= maxTop) {
+                clampedTop + stepOffset
+            } else {
+                max(session.headerTopExtraPx + minMargin, clampedTop - stepOffset)
+            }
+            clampedLeft = nextLeft
+            clampedTop = nextTop
+        }
+        initVisual.offsetTo(clampedLeft, clampedTop)
         session.currentX = initVisual.left.toFloat()
         session.currentY = initVisual.top.toFloat()
         session.visualBounds.set(initVisual)
@@ -601,6 +711,7 @@ class AxFlexibleWindowController(
             existingTaskId = runningTask?.taskId ?: explicitTaskId,
             pendingIntent = pendingIntent,
             fillInIntent = fillInIntent,
+            adoptedOnly = adoptedOnly,
         )
 
         val req = TaskOrganizer.CreateRootTaskRequest()
@@ -608,6 +719,7 @@ class AxFlexibleWindowController(
             .setWindowingMode(WINDOWING_MODE_FREEFORM)
             .setRemoveWithTaskOrganizer(true)
         taskOrganizer.createRootTask(req, session)
+        return true
     }
 
     private fun focusAndRestoreExistingSession(
@@ -615,7 +727,19 @@ class AxFlexibleWindowController(
         startBounds: Rect?,
         pendingIntent: PendingIntent?,
         fillInIntent: Intent?,
+        requestedPackage: String? = null,
     ) {
+        if (!requestedPackage.isNullOrEmpty() && s.packageName != requestedPackage) {
+            val targetChild = s.findChildTaskByPackage(requestedPackage)
+            if (targetChild?.token != null) {
+                s.promoteChildTaskOrder(targetChild.taskId)
+                val wct = WindowContainerTransaction()
+                wct.reorder(targetChild.token, true)
+                taskOrganizer.applyTransaction(wct)
+                syncTopLeafChromeAndOrientation(s, targetChild)
+            }
+        }
+        val wasBubbled = s.state == AxFlexibleWindowSession.STATE_BUBBLED
         when (s.state) {
             AxFlexibleWindowSession.STATE_BUBBLED -> restoreSessionFromBubble(s, startBounds)
             AxFlexibleWindowSession.STATE_STASHED -> gestureCoordinator.unstashSession(s)
@@ -624,7 +748,9 @@ class AxFlexibleWindowController(
                 gestureCoordinator.restoreFromMini(s)
             }
         }
-        requestFocus(s)
+        if (!wasBubbled) {
+            requestFocus(s, forceReorder = true)
+        }
         val rootInfo = s.rootTaskInfo
         if (pendingIntent != null && rootInfo != null) {
             try {
@@ -669,9 +795,19 @@ class AxFlexibleWindowController(
         wct.reorder(rootInfo.token, true, true)
 
         val existingTask = if (pending.existingTaskId > 0) {
-            findRunningTaskOnDefaultDisplayById(pending.existingTaskId)
+            val adopted = pendingAdoptedTasks.get(pending.existingTaskId)
+            pendingAdoptedTasks.remove(pending.existingTaskId)
+            val live = findRunningTaskOnDefaultDisplayById(pending.existingTaskId)
+            live ?: if (!pending.adoptedOnly) adopted else null
         } else {
             null
+        }
+        if (pending.adoptedOnly && existingTask?.token == null) {
+            if (pending.existingTaskId > 0) {
+                managedTaskIds.remove(pending.existingTaskId)
+            }
+            cleanupAndDeleteSession(session)
+            return
         }
         if (existingTask?.token != null) {
             val splitCtrl = splitScreenController.orElse(null)
@@ -764,6 +900,14 @@ class AxFlexibleWindowController(
         leash: SurfaceControl,
     ) {
         managedTaskIds.add(taskInfo.taskId)
+        if (isInCallComponent(taskInfo.topActivity)) {
+            mainExecutor.execute { requestMaximize(session) }
+            return
+        }
+        if (syncTopLeafChromeAndOrientation(session, taskInfo)) {
+            safeNotifyTaskOperate(AxFreeformManager.OPERATE_ENTER_FREEFORM, taskInfo, false)
+            return
+        }
         val childBounds = taskInfo.configuration.windowConfiguration.bounds
         if (taskInfo.token != null && session.logicalBounds != childBounds) {
             val wct = WindowContainerTransaction()
@@ -779,9 +923,6 @@ class AxFlexibleWindowController(
         )
         onSessionVisualBoundsSettled(session)
         safeNotifyTaskOperate(AxFreeformManager.OPERATE_ENTER_FREEFORM, taskInfo, false)
-        if (isInCallComponent(taskInfo.topActivity)) {
-            mainExecutor.execute { requestMaximize(session) }
-        }
     }
 
     override fun onChildTaskChanged(session: AxFlexibleWindowSession, taskInfo: RunningTaskInfo) {
@@ -789,9 +930,13 @@ class AxFlexibleWindowController(
             managedTaskIds.remove(taskInfo.taskId)
             session.childTasks.remove(taskInfo.taskId)
             session.childLeashes.remove(taskInfo.taskId)
+            session.childTaskOrder.remove(taskInfo.taskId)
             safeNotifyTaskOperate(AxFreeformManager.OPERATE_EXIT_FREEFORM, taskInfo, false)
             if (session.childTasks.size() == 0 && !session.closing) {
                 cleanupAndDeleteSession(session)
+            } else {
+                session.topLeafTaskInfo?.let { syncTopLeafChromeAndOrientation(session, it) }
+                onSessionVisualBoundsSettled(session)
             }
             return
         }
@@ -804,17 +949,10 @@ class AxFlexibleWindowController(
             return
         }
 
-        val topAi = taskInfo.topActivityInfo
-        if (!session.closing && !session.exitingToFullscreenOrSplit &&
-            topAi != null && session.rootTaskInfo != null
+        if (taskInfo.taskId == session.topLeafTaskId &&
+            syncTopLeafChromeAndOrientation(session, taskInfo)
         ) {
-            val reqOrient = topAi.screenOrientation
-            val fixedLand = ActivityInfo.isFixedOrientationLandscape(reqOrient)
-            val fixedPort = ActivityInfo.isFixedOrientationPortrait(reqOrient)
-            if ((fixedLand && !session.landscapeApp) || (fixedPort && session.landscapeApp)) {
-                applyDynamicOrientationSwitch(session, fixedLand)
-                return
-            }
+            return
         }
 
         val childBounds = taskInfo.configuration.windowConfiguration.bounds
@@ -907,11 +1045,51 @@ class AxFlexibleWindowController(
         }
     }
 
+    private fun syncTopLeafChromeAndOrientation(
+        session: AxFlexibleWindowSession,
+        leafInfo: RunningTaskInfo,
+    ): Boolean {
+        if (session.closing || session.exitingToFullscreenOrSplit) return false
+        val ownerComp = AxFlexibleWindowSession.resolveOwnerComponent(leafInfo)
+        val topPkg = ownerComp?.packageName
+            ?: leafInfo.baseIntent?.component?.packageName
+        if (!topPkg.isNullOrEmpty() && topPkg != session.activeIconPackage) {
+            session.activeIconPackage = topPkg
+            session.updateChromeSettingsOnMain(
+                session.conciseCaption,
+                gestureHaptics,
+                loadAppIcon(topPkg, session.userId),
+                context.resources.configuration,
+            )
+        }
+        val topAi = leafInfo.topActivityInfo
+        if (topAi != null && session.rootTaskInfo != null) {
+            val reqOrient = topAi.screenOrientation
+            val fixedLand = ActivityInfo.isFixedOrientationLandscape(reqOrient)
+            val fixedPort = ActivityInfo.isFixedOrientationPortrait(reqOrient)
+            val wantsPort = fixedPort || (!fixedLand && session.landscapeApp && session.childTasks.size() <= 1 &&
+                !resolveIsLandscapeApp(topPkg ?: session.packageName, leafInfo.topActivity?.className, session.userId, leafInfo))
+            if ((fixedLand && !session.landscapeApp) || (wantsPort && session.landscapeApp)) {
+                applyDynamicOrientationSwitch(session, fixedLand)
+                return true
+            }
+        }
+        return false
+    }
+
     override fun onChildTaskVanished(session: AxFlexibleWindowSession, taskInfo: RunningTaskInfo) {
         managedTaskIds.remove(taskInfo.taskId)
+        pendingAdoptedTasks.remove(taskInfo.taskId)
+        freeformManager?.clearFlexibleTaskVisualState(-1, taskInfo.taskId)
         if (session.childTasks.size() == 0 && !session.exitingToFullscreenOrSplit && !session.closing) {
             safeNotifyTaskOperate(AxFreeformManager.OPERATE_CLOSE_FREEFORM, taskInfo, false)
             cleanupAndDeleteSession(session)
+        } else if (!session.exitingToFullscreenOrSplit && !session.closing) {
+            session.topLeafTaskInfo?.let { remainingTop ->
+                if (!syncTopLeafChromeAndOrientation(session, remainingTop)) {
+                    onSessionVisualBoundsSettled(session)
+                }
+            }
         }
     }
 
@@ -920,9 +1098,20 @@ class AxFlexibleWindowController(
         if (leaf != null && !session.exitingToFullscreenOrSplit && !session.closing) {
             safeNotifyTaskOperate(AxFreeformManager.OPERATE_CLOSE_FREEFORM, leaf, false)
         }
+        clearVisualStateInService(session)
+        for (i in 0 until session.childTasks.size()) {
+            val cid = session.childTasks.keyAt(i)
+            managedTaskIds.remove(cid)
+            pendingAdoptedTasks.remove(cid)
+        }
+        pendingChildLaunches.remove(session)?.let { pending ->
+            if (pending.existingTaskId > 0) {
+                managedTaskIds.remove(pending.existingTaskId)
+                pendingAdoptedTasks.remove(pending.existingTaskId)
+            }
+        }
         session.rootTaskInfo?.let { managedTaskIds.remove(it.taskId) }
         sessions.remove(session)
-        pendingChildLaunches.remove(session)
         session.release()
         syncOutsideTouchMonitor()
     }
@@ -959,8 +1148,12 @@ class AxFlexibleWindowController(
     }
 
     override fun requestFocus(session: AxFlexibleWindowSession) {
+        requestFocus(session, forceReorder = false)
+    }
+
+    private fun requestFocus(session: AxFlexibleWindowSession, forceReorder: Boolean) {
         if (Looper.myLooper() != shellMainHandler.looper) {
-            mainExecutor.execute { requestFocus(session) }
+            mainExecutor.execute { requestFocus(session, forceReorder) }
             return
         }
         session.lastInteractionUptimeMs = SystemClock.uptimeMillis()
@@ -987,13 +1180,16 @@ class AxFlexibleWindowController(
             sessions.add(session)
         }
         val now = SystemClock.uptimeMillis()
-        if (!wasTop && sessions.size > 1 && (now - lastRaiseUptimeMs) > 60L) {
+        if ((forceReorder || (!wasTop && sessions.size > 1)) &&
+            (forceReorder || (now - lastRaiseUptimeMs) > 60L)
+        ) {
             lastRaiseUptimeMs = now
             val wct = WindowContainerTransaction()
             if (shouldHoldInputFocus && !session.taskFocusable) {
                 session.taskFocusable = true
                 wct.setFocusable(rootInfo.token, true)
             }
+            wct.setAlwaysOnTop(rootInfo.token, true)
             wct.reorder(rootInfo.token, true, true)
             val token = transitions.startTransition(
                 WindowManager.TRANSIT_TO_FRONT,
@@ -1081,9 +1277,8 @@ class AxFlexibleWindowController(
         val wct = WindowContainerTransaction()
         wct.setAlwaysOnTop(rootInfo.token, false)
         wct.setFocusable(rootInfo.token, true)
-        for (i in 0 until session.childTasks.size()) {
-            val child = session.childTasks.valueAt(i)
-            if (child?.token != null) {
+        for (child in session.orderedChildTasks()) {
+            if (child.token != null) {
                 managedTaskIds.remove(child.taskId)
                 wct.setFocusable(child.token, true)
                 wct.reparent(child.token, null, !homeAlreadyTop)
@@ -1240,9 +1435,8 @@ class AxFlexibleWindowController(
         val wct = WindowContainerTransaction()
         wct.setAlwaysOnTop(rootInfo.token, false)
         wct.setFocusable(rootInfo.token, true)
-        for (i in 0 until secondSession.childTasks.size()) {
-            val child = secondSession.childTasks.valueAt(i)
-            if (child?.token != null) {
+        for (child in secondSession.orderedChildTasks()) {
+            if (child.token != null) {
                 managedTaskIds.remove(child.taskId)
                 wct.setFocusable(child.token, true)
                 wct.reparent(child.token, null, false)
@@ -1305,9 +1499,8 @@ class AxFlexibleWindowController(
         val wct = WindowContainerTransaction()
         wct.setAlwaysOnTop(rootInfo.token, false)
         wct.setFocusable(rootInfo.token, true)
-        for (i in 0 until session.childTasks.size()) {
-            val child = session.childTasks.valueAt(i)
-            if (child?.token != null) {
+        for (child in session.orderedChildTasks()) {
+            if (child.token != null) {
                 managedTaskIds.remove(child.taskId)
                 wct.setFocusable(child.token, true)
                 wct.reparent(child.token, null, true)
@@ -1321,6 +1514,7 @@ class AxFlexibleWindowController(
             token,
             AxFlexibleTransitionController.MaximizeSpec(topLeaf.taskId, fromRect, fromCorner, session),
         )
+        scheduleSessionExitCleanupWatchdog(session)
         safeNotifyTaskOperate(AxFreeformManager.OPERATE_MAXIMIZE_TO_FULLSCREEN, topLeaf, false)
     }
 
@@ -1412,6 +1606,12 @@ class AxFlexibleWindowController(
         wct.setFocusable(rootInfo.token, true)
         wct.reorder(rootInfo.token, true, true)
         taskOrganizer.applyTransaction(wct)
+        session.topLeafTaskInfo?.let { leaf ->
+            try {
+                ActivityTaskManager.getService().setFocusedTask(leaf.taskId)
+            } catch (_: Throwable) {
+            }
+        }
 
         val targetScale = if (session.savedNormalScale > 0.34f) {
             session.savedNormalScale
@@ -1499,6 +1699,14 @@ class AxFlexibleWindowController(
         if (leaf != null) {
             safeNotifyTaskOperate(AxFreeformManager.OPERATE_CLOSE_FREEFORM, leaf, false)
         }
+        if (session.state == AxFlexibleWindowSession.STATE_BUBBLED) {
+            if (hasChildTokens) {
+                taskOrganizer.applyTransaction(wct)
+            }
+            cleanupAndDeleteSession(session)
+            return
+        }
+        scheduleSessionExitCleanupWatchdog(session)
         if (hasChildTokens) {
             val token = transitions.startTransition(WindowManager.TRANSIT_CLOSE, wct, transitionController)
             transitionController.trackClose(token, session)
@@ -1507,12 +1715,35 @@ class AxFlexibleWindowController(
         }
     }
 
+    private fun scheduleSessionExitCleanupWatchdog(
+        session: AxFlexibleWindowSession,
+        delayMs: Long = 900L,
+    ) {
+        shellMainHandler.postDelayed(
+            {
+                if (sessions.contains(session) &&
+                    (session.closing || session.exitingToFullscreenOrSplit)
+                ) {
+                    cleanupAndDeleteSession(session)
+                }
+            },
+            delayMs,
+        )
+    }
+
     override fun cleanupAndDeleteSession(session: AxFlexibleWindowSession) {
         clearVisualStateInService(session)
         sessions.remove(session)
-        pendingChildLaunches.remove(session)
+        pendingChildLaunches.remove(session)?.let { pending ->
+            if (pending.existingTaskId > 0) {
+                managedTaskIds.remove(pending.existingTaskId)
+                pendingAdoptedTasks.remove(pending.existingTaskId)
+            }
+        }
         for (i in 0 until session.childTasks.size()) {
-            managedTaskIds.remove(session.childTasks.keyAt(i))
+            val cid = session.childTasks.keyAt(i)
+            managedTaskIds.remove(cid)
+            pendingAdoptedTasks.remove(cid)
         }
         session.rootTaskInfo?.let { rootInfo ->
             managedTaskIds.remove(rootInfo.taskId)
@@ -1615,7 +1846,11 @@ class AxFlexibleWindowController(
     }
 
     private fun clearVisualStateInService(session: AxFlexibleWindowSession) {
-        freeformManager?.clearFlexibleTaskVisualState(session.rootTaskId, session.topLeafTaskId)
+        val mgr = freeformManager ?: return
+        mgr.clearFlexibleTaskVisualState(session.rootTaskId, session.topLeafTaskId)
+        for (i in 0 until session.childTasks.size()) {
+            mgr.clearFlexibleTaskVisualState(-1, session.childTasks.keyAt(i))
+        }
     }
 
     private fun syncOutsideTouchMonitor() {
@@ -2217,7 +2452,9 @@ class AxFlexibleWindowController(
 
     private fun findSessionByAnyTaskId(taskId: Int): AxFlexibleWindowSession? {
         if (taskId <= 0) return null
-        return sessions.lastOrNull { it.ownsTask(taskId) }
+        return sessions.lastOrNull {
+            !it.closing && !it.exitingToFullscreenOrSplit && it.ownsTask(taskId)
+        }
     }
 
     override fun findSessionByTaskInfo(taskInfo: RunningTaskInfo?): AxFlexibleWindowSession? {
@@ -2226,12 +2463,16 @@ class AxFlexibleWindowController(
     }
 
     private fun findSessionByPackage(pkg: String, userId: Int): AxFlexibleWindowSession? =
-        sessions.lastOrNull { it.userId == userId && it.packageName == pkg }
+        sessions.lastOrNull {
+            !it.closing && !it.exitingToFullscreenOrSplit &&
+                it.userId == userId && it.containsPackage(pkg)
+        }
 
     private fun findRunningTaskOnDefaultDisplayById(taskId: Int): RunningTaskInfo? {
         return try {
             ActivityTaskManager.getService().getTasks(50, false, false, DEFAULT_DISPLAY)
                 ?.firstOrNull { it.taskId == taskId }
+                ?: taskOrganizer.getRunningTasks(DEFAULT_DISPLAY).firstOrNull { it.taskId == taskId }
         } catch (_: Exception) {
             null
         }
@@ -2340,7 +2581,8 @@ class AxFlexibleWindowController(
                 cls.contains("VoipCallActivity") ||
                 cls.contains("WebRtcCallActivity") ||
                 cls.endsWith(".CallActivity") ||
-                cls.contains("AnswerActivity")
+                cls.contains("AnswerActivity") ||
+                cls.contains("ZmConfPipActivity")
         }
     }
 }

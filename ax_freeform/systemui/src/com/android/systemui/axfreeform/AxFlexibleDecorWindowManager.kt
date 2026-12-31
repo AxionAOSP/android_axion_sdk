@@ -359,8 +359,9 @@ class AxFlexibleDecorWindowManager private constructor(
         val headerBarHit = Rect()
         val headerButtonsHit = Rect()
         val bottomHit = Rect()
-        val leftCornerHit = Rect()
-        val rightCornerHit = Rect()
+        val leftCornerRegion = Region()
+        val rightCornerRegion = Region()
+        private val cornerScratchRect = Rect()
         val leftSideHit = Rect()
         val rightSideHit = Rect()
         val menuHit = Rect()
@@ -442,18 +443,33 @@ class AxFlexibleDecorWindowManager private constructor(
             }
 
             val cornerOut = dp(CORNER_OUTSIDE_DP)
-            val cornerInW = dp(CORNER_INSIDE_W_DP)
-            val cornerInH = dp(CORNER_INSIDE_H_DP)
-            leftCornerHit.set(left - cornerOut, bottom - cornerInH, left + cornerInW, bottom + cornerOut)
-            rightCornerHit.set(right - cornerInW, bottom - cornerInH, right + cornerOut, bottom + cornerOut)
+            val cornerArm = dp(CORNER_ARM_SPAN_DP)
+            val cornerRimIn = dp(CORNER_RIM_INSIDE_DP)
+            val cornerApexIn = dp(CORNER_APEX_INSIDE_DP)
 
-            val bottomCenterHalfW = max(dp(28f), (uiState.visualW - cornerInW * 2) / 2)
-            bottomHit.set(cx - bottomCenterHalfW, bottom - dp(14f), cx + bottomCenterHalfW, bottom + dp(12f))
+            leftCornerRegion.setEmpty()
+            cornerScratchRect.set(left - cornerOut, bottom - cornerRimIn, left + cornerArm, bottom + cornerOut)
+            leftCornerRegion.op(cornerScratchRect, Region.Op.UNION)
+            cornerScratchRect.set(left - cornerOut, bottom - cornerArm, left + cornerRimIn, bottom + cornerOut)
+            leftCornerRegion.op(cornerScratchRect, Region.Op.UNION)
+            cornerScratchRect.set(left - cornerOut, bottom - cornerApexIn, left + cornerApexIn, bottom + cornerOut)
+            leftCornerRegion.op(cornerScratchRect, Region.Op.UNION)
+
+            rightCornerRegion.setEmpty()
+            cornerScratchRect.set(right - cornerArm, bottom - cornerRimIn, right + cornerOut, bottom + cornerOut)
+            rightCornerRegion.op(cornerScratchRect, Region.Op.UNION)
+            cornerScratchRect.set(right - cornerRimIn, bottom - cornerArm, right + cornerOut, bottom + cornerOut)
+            rightCornerRegion.op(cornerScratchRect, Region.Op.UNION)
+            cornerScratchRect.set(right - cornerApexIn, bottom - cornerApexIn, right + cornerOut, bottom + cornerOut)
+            rightCornerRegion.op(cornerScratchRect, Region.Op.UNION)
+
+            val bottomCenterHalfW = max(dp(28f), (uiState.visualW - cornerArm * 2) / 2)
+            bottomHit.set(cx - bottomCenterHalfW, bottom - dp(4f), cx + bottomCenterHalfW, bottom + dp(18f))
 
             val sideOut = dp(SIDE_OUTSIDE_DP)
             val sideIn = dp(SIDE_INSIDE_DP)
             val sideTop = top + dp(28f)
-            val sideBottom = max(sideTop, bottom - cornerInH)
+            val sideBottom = max(sideTop, bottom - cornerArm)
             leftSideHit.set(left - sideOut, sideTop, left + sideIn, sideBottom)
             rightSideHit.set(right - sideIn, sideTop, right + sideOut, sideBottom)
 
@@ -508,8 +524,8 @@ class AxFlexibleDecorWindowManager private constructor(
                 val topEdge = if (uiState.conciseCaption) outerPadPx else outerPadPx - headerBarHeightPx
                 outRegion.set(outerPadPx, topEdge, outerPadPx + uiState.visualW, outerPadPx + uiState.visualH)
                 outRegion.op(menuHit, Region.Op.UNION)
-                outRegion.op(leftCornerHit, Region.Op.UNION)
-                outRegion.op(rightCornerHit, Region.Op.UNION)
+                outRegion.op(leftCornerRegion, Region.Op.UNION)
+                outRegion.op(rightCornerRegion, Region.Op.UNION)
                 return
             }
             if (uiState.conciseCaption) {
@@ -518,8 +534,8 @@ class AxFlexibleDecorWindowManager private constructor(
                 outRegion.op(headerBarHit, Region.Op.UNION)
             }
             outRegion.op(bottomHit, Region.Op.UNION)
-            outRegion.op(leftCornerHit, Region.Op.UNION)
-            outRegion.op(rightCornerHit, Region.Op.UNION)
+            outRegion.op(leftCornerRegion, Region.Op.UNION)
+            outRegion.op(rightCornerRegion, Region.Op.UNION)
             outRegion.op(leftSideHit, Region.Op.UNION)
             outRegion.op(rightSideHit, Region.Op.UNION)
         }
@@ -603,13 +619,13 @@ class AxFlexibleDecorWindowManager private constructor(
                         }
                     }
                     when {
-                        leftCornerHit.contains(x, y) -> {
+                        leftCornerRegion.contains(x, y) -> {
                             activeHit = HIT_RESIZE_CORNER_LEFT
                             uiState.activeResizeEdge = RESIZE_CORNER_LEFT
                             shellExecutor.execute { callbacks.onResizeStart(RESIZE_CORNER_LEFT, rawX, rawY) }
                             return true
                         }
-                        rightCornerHit.contains(x, y) -> {
+                        rightCornerRegion.contains(x, y) -> {
                             activeHit = HIT_RESIZE_CORNER_RIGHT
                             uiState.activeResizeEdge = RESIZE_CORNER_RIGHT
                             shellExecutor.execute { callbacks.onResizeStart(RESIZE_CORNER_RIGHT, rawX, rawY) }
@@ -1324,11 +1340,12 @@ class AxFlexibleDecorWindowManager private constructor(
         private const val STASH_BEZEL_OVERHANG_DP = 16.0f
         private const val STASH_TAB_HEIGHT_DP = 76.0f
 
-        private const val CORNER_OUTSIDE_DP = 20.0f
-        private const val CORNER_INSIDE_W_DP = 46.0f
-        private const val CORNER_INSIDE_H_DP = 28.0f
-        private const val SIDE_OUTSIDE_DP = 12.0f
-        private const val SIDE_INSIDE_DP = 6.0f
+        private const val CORNER_OUTSIDE_DP = 24.0f
+        private const val CORNER_ARM_SPAN_DP = 24.0f
+        private const val CORNER_RIM_INSIDE_DP = 5.0f
+        private const val CORNER_APEX_INSIDE_DP = 10.0f
+        private const val SIDE_OUTSIDE_DP = 16.0f
+        private const val SIDE_INSIDE_DP = 4.0f
         private const val IDLE_FADE_DELAY_MS = 3000L
 
         private const val HIT_NONE = 0

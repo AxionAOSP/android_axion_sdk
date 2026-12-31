@@ -18,6 +18,7 @@
 package com.android.systemui.axfreeform
 
 import android.app.ActivityManager.RunningTaskInfo
+import android.content.ComponentName
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Rect
@@ -115,13 +116,16 @@ class AxFlexibleWindowSession(
     }
 
     private val animFrameTx = SurfaceControl.Transaction()
+    @Volatile private var released = false
     var cachedAppIcon: Drawable? = appIcon
         private set
 
+    private val childLock = Any()
     var rootTaskInfo: RunningTaskInfo? = null
     var rootLeash: SurfaceControl? = null
     val childTasks = SparseArray<RunningTaskInfo>()
     val childLeashes = SparseArray<SurfaceControl>()
+    val childTaskOrder = ArrayList<Int>()
 
     val logicalBounds = Rect()
     val visualBounds = Rect()
@@ -242,22 +246,32 @@ class AxFlexibleWindowSession(
         get() = topLeafTaskInfo?.taskId ?: rootTaskId
 
     val topLeafTaskInfo: RunningTaskInfo?
-        get() {
+        get() = synchronized(childLock) {
+            for (i in childTaskOrder.size - 1 downTo 0) {
+                val info = childTasks.get(childTaskOrder[i])
+                if (info != null && info.isVisible) return@synchronized info
+            }
+            for (i in childTaskOrder.size - 1 downTo 0) {
+                val info = childTasks.get(childTaskOrder[i])
+                if (info != null) return@synchronized info
+            }
             for (i in childTasks.size() - 1 downTo 0) {
                 val info = childTasks.valueAt(i)
-                if (info != null && info.isVisible) return info
+                if (info != null && info.isVisible) return@synchronized info
             }
-            return if (childTasks.size() > 0) childTasks.valueAt(childTasks.size() - 1) else null
+            if (childTasks.size() > 0) childTasks.valueAt(childTasks.size() - 1) else null
         }
+
+    var activeIconPackage: String = initialPackageName
 
     val packageName: String
         get() {
             val leaf = topLeafTaskInfo
             if (leaf != null) {
-                val comp = leaf.topActivity ?: leaf.baseActivity
+                val comp = resolveOwnerComponent(leaf)
                 if (comp != null) return comp.packageName
                 val basePkg = leaf.baseIntent?.component?.packageName
-                if (basePkg != null) return basePkg
+                if (basePkg != null && !isSystemPromptOverlayPackage(basePkg)) return basePkg
             }
             return initialPackageName
         }
@@ -277,13 +291,55 @@ class AxFlexibleWindowSession(
     fun ownsTask(taskId: Int): Boolean {
         if (taskId <= 0) return false
         if (rootTaskInfo?.taskId == taskId) return true
-        return childTasks.contains(taskId)
+        return synchronized(childLock) { childTasks.contains(taskId) }
     }
 
     fun ownsTaskInfo(taskInfo: RunningTaskInfo?): Boolean {
         if (taskInfo == null) return false
         if (ownsTask(taskInfo.taskId)) return true
         return taskInfo.hasParentTask() && ownsTask(taskInfo.parentTaskId)
+    }
+
+    fun findChildTaskByPackage(pkg: String): RunningTaskInfo? = synchronized(childLock) {
+        for (i in childTaskOrder.size - 1 downTo 0) {
+            val info = childTasks.get(childTaskOrder[i]) ?: continue
+            val leafPkg = resolveOwnerComponent(info)?.packageName
+                ?: info.baseIntent?.component?.packageName
+            if (leafPkg == pkg) return@synchronized info
+        }
+        for (i in childTasks.size() - 1 downTo 0) {
+            val info = childTasks.valueAt(i) ?: continue
+            val leafPkg = resolveOwnerComponent(info)?.packageName
+                ?: info.baseIntent?.component?.packageName
+            if (leafPkg == pkg) return@synchronized info
+        }
+        null
+    }
+
+    fun containsPackage(pkg: String): Boolean {
+        if (packageName == pkg) return true
+        return findChildTaskByPackage(pkg) != null
+    }
+
+    fun promoteChildTaskOrder(taskId: Int) {
+        synchronized(childLock) {
+            childTaskOrder.remove(taskId)
+            childTaskOrder.add(taskId)
+        }
+    }
+
+    fun orderedChildTasks(): List<RunningTaskInfo> = synchronized(childLock) {
+        val out = ArrayList<RunningTaskInfo>(childTasks.size())
+        for (taskId in childTaskOrder) {
+            childTasks.get(taskId)?.let(out::add)
+        }
+        for (i in 0 until childTasks.size()) {
+            val child = childTasks.valueAt(i)
+            if (child != null && !out.any { it.taskId == child.taskId }) {
+                out.add(child)
+            }
+        }
+        out
     }
 
     fun updateChromeSettingsOnMain(
@@ -311,6 +367,7 @@ class AxFlexibleWindowSession(
     }
 
     private fun onPhysicsFrame(x: Float, y: Float, scale: Float, cropLogicalH: Float, alpha: Float) {
+        if (released) return
         currentX = x
         currentY = y
         currentScale = max(0.10f, scale)
@@ -391,14 +448,25 @@ class AxFlexibleWindowSession(
                     if (readyForShadow && !closing && !exitingToFullscreenOrSplit) shadowRadiusPx else 0f,
                 )
                 .setAlpha(rLeash, alpha)
-            for (i in 0 until childLeashes.size()) {
-                val childSc = childLeashes.valueAt(i)
-                if (childSc != null && childSc.isValid) {
-                    tx.show(childSc)
-                        .setPosition(childSc, 0f, 0f)
-                        .setMatrix(childSc, 1f, 0f, 0f, 1f)
-                        .setWindowCrop(childSc, cropW, cropH)
-                        .setCornerRadius(childSc, leashCorner)
+            synchronized(childLock) {
+                if (released) return
+                val topId = topLeafTaskId
+                val count = childLeashes.size()
+                for (i in 0 until count) {
+                    val taskId = childLeashes.keyAt(i)
+                    val childSc = childLeashes.valueAt(i)
+                    if (childSc != null && childSc.isValid) {
+                        if (count > 1 && taskId != topId) {
+                            tx.hide(childSc)
+                        } else {
+                            tx.show(childSc)
+                                .setAlpha(childSc, 1f)
+                                .setPosition(childSc, 0f, 0f)
+                                .setMatrix(childSc, 1f, 0f, 0f, 1f)
+                                .setWindowCrop(childSc, cropW, cropH)
+                                .setCornerRadius(childSc, leashCorner)
+                        }
+                    }
                 }
             }
         }
@@ -467,8 +535,12 @@ class AxFlexibleWindowSession(
             rootLeash = leash
             host.onRootTaskAppeared(this, taskInfo, leash)
         } else {
-            childTasks.put(taskInfo.taskId, taskInfo)
-            childLeashes.put(taskInfo.taskId, leash)
+            synchronized(childLock) {
+                childTasks.put(taskInfo.taskId, taskInfo)
+                childLeashes.put(taskInfo.taskId, leash)
+                childTaskOrder.remove(taskInfo.taskId)
+                childTaskOrder.add(taskInfo.taskId)
+            }
             host.onChildTaskAppeared(this, taskInfo, leash)
         }
     }
@@ -476,19 +548,43 @@ class AxFlexibleWindowSession(
     override fun onTaskInfoChanged(taskInfo: RunningTaskInfo) {
         if (rootTaskInfo?.taskId == taskInfo.taskId) {
             rootTaskInfo = taskInfo
-        } else if (childTasks.contains(taskInfo.taskId)) {
-            childTasks.put(taskInfo.taskId, taskInfo)
-            host.onChildTaskChanged(this, taskInfo)
+        } else {
+            val matched = synchronized(childLock) {
+                if (!childTasks.contains(taskInfo.taskId)) {
+                    false
+                } else {
+                    val prev = childTasks.get(taskInfo.taskId)
+                    childTasks.put(taskInfo.taskId, taskInfo)
+                    if (taskInfo.isFocused || (taskInfo.isVisible && prev?.isVisible != true)) {
+                        childTaskOrder.remove(taskInfo.taskId)
+                        childTaskOrder.add(taskInfo.taskId)
+                    }
+                    true
+                }
+            }
+            if (matched) {
+                host.onChildTaskChanged(this, taskInfo)
+            }
         }
     }
 
     override fun onTaskVanished(taskInfo: RunningTaskInfo) {
         if (rootTaskInfo?.taskId == taskInfo.taskId) {
             host.onRootTaskVanished(this)
-        } else if (childTasks.contains(taskInfo.taskId)) {
-            childTasks.remove(taskInfo.taskId)
-            childLeashes.remove(taskInfo.taskId)
-            host.onChildTaskVanished(this, taskInfo)
+        } else {
+            val removed = synchronized(childLock) {
+                if (!childTasks.contains(taskInfo.taskId)) {
+                    false
+                } else {
+                    childTasks.remove(taskInfo.taskId)
+                    childLeashes.remove(taskInfo.taskId)
+                    childTaskOrder.remove(taskInfo.taskId)
+                    true
+                }
+            }
+            if (removed) {
+                host.onChildTaskVanished(this, taskInfo)
+            }
         }
     }
 
@@ -506,7 +602,7 @@ class AxFlexibleWindowSession(
 
     private fun findTaskSurface(taskId: Int): SurfaceControl? {
         if (rootTaskInfo?.taskId == taskId) return rootLeash
-        return childLeashes.get(taskId)
+        return synchronized(childLock) { childLeashes.get(taskId) }
     }
 
     fun updateFocused(focused: Boolean) {
@@ -542,12 +638,22 @@ class AxFlexibleWindowSession(
     }
 
     fun release() {
+        if (released) return
+        released = true
         physics.cancel()
-        animHandler.post(animFrameTx::close)
+        animHandler.post {
+            try {
+                animFrameTx.close()
+            } catch (_: Throwable) {
+            }
+        }
         cachedAppIcon = null
         decorManager.release()
-        childTasks.clear()
-        childLeashes.clear()
+        synchronized(childLock) {
+            childTasks.clear()
+            childLeashes.clear()
+            childTaskOrder.clear()
+        }
         rootLeash = null
         rootTaskInfo = null
     }
@@ -557,5 +663,34 @@ class AxFlexibleWindowSession(
         const val STATE_MINI = 1
         const val STATE_STASHED = 2
         const val STATE_BUBBLED = 3
+
+        fun isSystemPromptOverlayPackage(pkg: String?): Boolean {
+            return pkg == "com.android.applocker" ||
+                pkg == "com.android.axion.sandbox" ||
+                pkg == "com.android.permissioncontroller" ||
+                pkg == "com.google.android.permissioncontroller" ||
+                pkg == "com.android.intentresolver" ||
+                pkg == "android"
+        }
+
+        fun resolveOwnerComponent(info: RunningTaskInfo): ComponentName? {
+            val top = info.topActivity
+            if (top != null && !isSystemPromptOverlayPackage(top.packageName)) {
+                return top
+            }
+            val real = info.realActivity
+            if (real != null && !isSystemPromptOverlayPackage(real.packageName)) {
+                return real
+            }
+            val base = info.baseActivity
+            if (base != null && !isSystemPromptOverlayPackage(base.packageName)) {
+                return base
+            }
+            val intentComp = info.baseIntent?.component
+            if (intentComp != null && !isSystemPromptOverlayPackage(intentComp.packageName)) {
+                return intentComp
+            }
+            return top ?: real ?: base ?: intentComp
+        }
     }
 }
